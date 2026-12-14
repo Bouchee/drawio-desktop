@@ -1,0 +1,43 @@
+{
+  "productName": "draw.io Tauri",
+  "version": "32.8.0",
+  "identifier": "io.github.bouchee.drawio",
+  "build": {
+    "beforeBuildCommand": "npm run prepare:web",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "draw.io Tauri",
+        "width": 1200,
+        "height": 800,
+        "dragDropEnabled": false,
+        "url": "index.html?offline=1&splash=0&local=1&noSaveBtn=0&plugins=0&gh=0&db=0&od=0&gapi=0&tr=0&openInSameWin=1&sync=none"
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.icns"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "drawio"
+        ],
+        "role": "Editor"
+      }
+    ],
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}
