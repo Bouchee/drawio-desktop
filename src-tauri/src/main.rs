@@ -1,4 +1,6 @@
 mod draft;
+mod export;
+mod menu;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use draft::{Draft, Snapshot};
 use serde::Serialize;
@@ -295,6 +297,8 @@ async fn open_window(window: WebviewWindow) -> Result<(), String> {
 }
 fn main() {
     tauri::Builder::default()
+        .menu(menu::build)
+        .on_menu_event(menu::dispatch)
         .manage(Store::default())
         .setup(|app| {
             for path in std::env::args_os()
@@ -324,6 +328,9 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
+            export::local_fonts,
+            export::print_preview,
+            menu::test_clipboard,
             pick,
             read_document,
             write_document,

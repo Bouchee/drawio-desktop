@@ -816,6 +816,9 @@ name = "drawio-tauri"
 version = "32.8.0"
 dependencies = [
  "base64 0.22.1",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "rfd",
  "serde",
  "serde_json",

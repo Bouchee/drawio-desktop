@@ -13,7 +13,7 @@
       async getFile() {
         const {data, modified} = await invoke('read_document', {id})
         return new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name,
-          {lastModified: modified, type: /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : ''})
+          {lastModified: modified, type: /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : /\.pdf$/i.test(name) ? 'application/pdf' : ''})
       },
       async createWritable() {
         let data
@@ -93,8 +93,10 @@
         const writer = await file.createWritable()
         await writer.write(encoded ? ui.base64ToBlob(data,mime) : data)
         await writer.close()
+        return true
       } catch (e) {
         if (e.name !== 'AbortError') ui.handleError({message:String(e)})
+        return false
       }
     }
     window.desktopOpen = entry => ui.loadFileSystemEntry(handle(entry))
@@ -135,6 +137,8 @@
       } catch (e) { ui.handleError({message:String(e)}) }
       finally { closing = false }
     }
+    window.installExports(ui)
+    window.installMenu(ui)
     invoke('ready').then(([entry, draft]) => {
       if (entry) window.desktopOpen(entry)
       if (draft) {

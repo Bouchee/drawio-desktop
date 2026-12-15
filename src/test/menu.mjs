@@ -1,0 +1,47 @@
+export async function testMenu(ui, invoke) {
+  const graph = ui.editor.graph
+  const layer = graph.getDefaultParent()
+  const label = '窗口间复制 🎨'
+  const check = (ok, step) => { if (!ok) throw new Error('menu: ' + step) }
+  const send = (type, data) => {
+    const event = new Event(type, {bubbles: true, cancelable: true})
+    Object.defineProperty(event, 'clipboardData', {value: data})
+    return !document.activeElement.dispatchEvent(event)
+  }
+  const data = new DataTransfer()
+  const field = document.createElement('input')
+  field.value = 'editing'
+  document.body.appendChild(field)
+  field.focus()
+  window.desktopMenu('selectAll')
+  check(field.selectionStart === 0 && field.selectionEnd === field.value.length, 'text selection')
+  check(!send('copy', data), 'leave native text editing alone')
+  field.remove()
+  graph.container.focus()
+  check(graph.getChildVertices(layer).length === 0, 'expected a blank test diagram')
+  if (window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label === 'main') {
+    const cell = graph.insertVertex(layer, null, label, 20, 20, 140, 45)
+    graph.clearSelection()
+    window.desktopMenu('selectAll')
+    check(graph.getSelectionCell() === cell, 'select canvas')
+    check(send('copy', data), 'capture copy')
+    const text = data.getData('text/plain')
+    check(text.includes('mxGraphModel') && text.includes(label), 'diagram XML')
+    await invoke('test_clipboard', {text})
+    check(send('cut', data) && !graph.model.contains(cell), 'cut')
+    window.desktopMenu('undo')
+    check(graph.model.contains(cell), 'undo')
+    window.desktopMenu('redo')
+    check(!graph.model.contains(cell), 'redo')
+    await invoke('report', {message: 'PASS menu copy'})
+  } else {
+    data.setData('text/plain', await invoke('test_clipboard', {text: null}))
+    check(send('paste', data), 'capture paste')
+    const pasted = graph.getSelectionCell()
+    check(pasted?.value === label && pasted.geometry.width === 140, 'AppKit cross-window graph')
+    data.setData('text/plain', '纯文本')
+    check(send('paste', data) && pasted.value === '纯文本', 'plain text label')
+    graph.removeCells([pasted])
+    await invoke('report', {message: 'PASS menu paste'})
+  }
+}

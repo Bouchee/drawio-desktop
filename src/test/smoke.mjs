@@ -1,9 +1,12 @@
+import {testExports} from './export.mjs'
+import {testMenu} from './menu.mjs'
 import {readdirSync,mkdtempSync,writeFileSync,readFileSync,appendFileSync,rmSync} from 'node:fs'
 import {spawn,spawnSync} from 'node:child_process'
 import assert from 'node:assert/strict'
 import {resolve} from 'node:path'
 const dir = mkdtempSync(resolve('src-tauri/target/tauri-test-'))
 process.env.DRAWIO_TEST_DIR = dir
+process.env.DRAWIO_SMOKE_TEST = '1'
 try {
   const file = dir+'/回读.drawio'
   writeFileSync(file,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
@@ -11,10 +14,17 @@ try {
   const bridge = web+'/desktop.js'
   writeFileSync(bridge,readFileSync(bridge,'utf8').replace('const invoke = window.__TAURI__.core.invoke',
     "const invoke = (cmd,data) => cmd === 'close_choice' ? window.testChoice : window.__TAURI__.core.invoke(cmd,data)"))
-  appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')()')
+  appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+')')
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({build:{frontendDist:web}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
   assert.equal(build.status,0)
+  const exportFile=dir+'/导出.drawio'
+  writeFileSync(exportFile,readFileSync(file))
+  const result=spawnSync('src-tauri/target/smoke/drawio-tauri',[exportFile],{encoding:'utf8',timeout:45000})
+  console.log(result.stderr)
+  assert.equal(result.status,0)
+  assert.match(result.stderr,/PASS two-page/)
+  assert.match(result.stderr,/PASS PNG/)
   for (const stage of ['blank','written','first-save','reopened']) {
     const run = spawnSync('src-tauri/target/smoke/drawio-tauri',stage==='blank'?[]:[file],{encoding:'utf8',timeout:15000})
     console.log(run.stderr)
@@ -41,7 +51,8 @@ try {
   writeFileSync(source,initial)
   const exe='src-tauri/target/smoke/drawio-tauri'
   const crash=spawn(exe,[source],{timeout:40000})
-  crash.stderr.pipe(process.stderr)
+  let trace=''
+  crash.stderr.on('data', chunk=>{trace+=chunk;process.stderr.write(chunk)})
   const exited=new Promise(resolve=>crash.on('exit',(_,signal)=>resolve(signal)))
   const drafts=dir+'/drafts'
   for(let i=0;i<300;i++) {
@@ -52,6 +63,8 @@ try {
   }
   crash.kill('SIGKILL')
   assert.equal(await exited,'SIGKILL')
+  assert.match(trace,/PASS menu copy/)
+  assert.match(trace,/PASS menu paste/)
   assert.equal(readdirSync(drafts).length,2)
   const recovered=spawnSync(exe,[],{encoding:'utf8',timeout:40000})
   console.log(recovered.stderr)
@@ -61,7 +74,7 @@ try {
   assert.equal(readFileSync(source,'utf8'),initial)
 } finally {rmSync(dir,{recursive:true,force:true})}
 
-function test() {
+function test(testExports,testMenu) {
   const ready=window.desktopReady
   window.desktopReady=ui=>{
     ready(ui)
@@ -72,6 +85,14 @@ function test() {
       await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
       const graph=ui.editor.graph
       const parent=graph.getDefaultParent()
+      if(f?.fileHandle?.name==='导出.drawio'){
+        ui.editor.autosave=false
+        try { await testExports(ui,invoke) }
+        catch(e) { await invoke('report',{message:'FAIL '+String(e)+' '+e.stack}) }
+        await invoke('snapshot',{data:null})
+        await invoke('close_editor')
+        return
+      }
       const restored=graph.getChildVertices(parent).find(c=>['existing','untitled'].includes(c.value))
       if(restored && f.isModified() && !f.fileHandle) {
         await invoke('report',{message:'PASS recovery '+restored.value})
@@ -85,6 +106,7 @@ function test() {
       if(f?.fileHandle?.name==='恢复测试.drawio') {
         await invoke('report',{message:'autosave '+f.isAutosave()})
         ui.editor.autosave=false
+        await testMenu(ui,invoke)
         graph.insertVertex(parent,null,'existing',10,10,100,40)
         await invoke('new_window')
         return
@@ -92,6 +114,7 @@ function test() {
       if(window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label!=='main') {
         try { await invoke('read_document',{id:0}); throw new Error('leaked handle') }
         catch(e) { if(!String(e).includes('Unknown document')) throw e }
+        await testMenu(ui,invoke)
         graph.insertVertex(parent,null,'untitled',10,10,100,40)
         return
       }
