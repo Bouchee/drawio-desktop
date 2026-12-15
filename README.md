@@ -115,3 +115,17 @@ electron="/Volumes/MACSSD/Applications/draw.io.app"
 node src/test/interop.mjs "$app" "$electron"
 swift src/test/window.swift "$app/Contents/MacOS/drawio-tauri" "$electron/Contents/MacOS/draw.io"
 ```
+
+## 2026-12-15 SVG 命令行优化后复测
+
+上表的 0.55 秒来自优化前的版本。以下结果来自同机交替执行五轮的中位数，单位为毫秒。计时覆盖启动进程到退出，未测已打开的编辑器菜单。
+
+| 输入 | 旧版 962f23a | 新版 b6af718 | Electron 32.8.0 |
+| --- | ---: | ---: | ---: |
+| 单图，1 个图元 | 533 | 391 | 458 |
+| 单图，500 个图元 | 598 | 431 | 519 |
+| 同一次调用，6 张单图元图纸 | 2095 | 412 | 1299 |
+
+新版使用无工具栏的编辑器，直接传输 SVG 文本。连续导出 drawio、dio 和 XML 时复用隐藏窗口。失败后重新创建窗口。其他格式仍使用独立窗口。保留字体等待和写盘前的目标检查。
+
+运行 `node src/test/svg-bench.mjs "$old" "$new" "$electron"`，三个参数均为可执行文件路径。脚本核对新旧 Tauri 文件内容，只忽略随机生成的 SVG 标识。Electron 仅检查输出数量和 viewBox。可设置 `DRAWIO_PROFILE=1` 采集分段时间。标准错误中 Rust 的 @ 时间戳单位为微秒，SVG_TIMING 的网页时间戳单位为毫秒，均以 Unix 纪元为起点。
