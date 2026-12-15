@@ -1,12 +1,16 @@
-import {mkdtempSync,writeFileSync,readFileSync,appendFileSync,rmSync} from 'node:fs'
+import {readdirSync,mkdtempSync,writeFileSync,readFileSync,appendFileSync,rmSync} from 'node:fs'
 import {spawn,spawnSync} from 'node:child_process'
 import assert from 'node:assert/strict'
 import {resolve} from 'node:path'
 const dir = mkdtempSync(resolve('src-tauri/target/tauri-test-'))
+process.env.DRAWIO_TEST_DIR = dir
 try {
   const file = dir+'/回读.drawio'
   writeFileSync(file,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
   const web = resolve('src-tauri/target/smoke-web')
+  const bridge = web+'/desktop.js'
+  writeFileSync(bridge,readFileSync(bridge,'utf8').replace('const invoke = window.__TAURI__.core.invoke',
+    "const invoke = (cmd,data) => cmd === 'close_choice' ? window.testChoice : window.__TAURI__.core.invoke(cmd,data)"))
   appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')()')
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({build:{frontendDist:web}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
@@ -32,6 +36,29 @@ try {
   assert.equal(readFileSync(file,'utf8'),'external')
   assert.deepEqual(readFileSync(dir+'/.回读.drawio.bkp'),before)
   console.log('PASS external')
+  const source = dir+'/恢复测试.drawio'
+  const initial = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>'
+  writeFileSync(source,initial)
+  const exe='src-tauri/target/smoke/drawio-tauri'
+  const crash=spawn(exe,[source],{timeout:40000})
+  crash.stderr.pipe(process.stderr)
+  const exited=new Promise(resolve=>crash.on('exit',(_,signal)=>resolve(signal)))
+  const drafts=dir+'/drafts'
+  for(let i=0;i<300;i++) {
+    if (crash.exitCode!=null || crash.signalCode) break
+    try { if(readdirSync(drafts).filter(n=>n.endsWith('.json')).length===2) break }
+    catch(error) { if(error.code!=='ENOENT') throw error }
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }
+  crash.kill('SIGKILL')
+  assert.equal(await exited,'SIGKILL')
+  assert.equal(readdirSync(drafts).length,2)
+  const recovered=spawnSync(exe,[],{encoding:'utf8',timeout:40000})
+  console.log(recovered.stderr)
+  assert.equal(recovered.status,0)
+  for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name))
+  assert.deepEqual(readdirSync(drafts),[])
+  assert.equal(readFileSync(source,'utf8'),initial)
 } finally {rmSync(dir,{recursive:true,force:true})}
 
 function test() {
@@ -42,6 +69,32 @@ function test() {
     setTimeout(async()=>{
       const f=ui.getCurrentFile()
 
+      await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
+      const graph=ui.editor.graph
+      const parent=graph.getDefaultParent()
+      const restored=graph.getChildVertices(parent).find(c=>['existing','untitled'].includes(c.value))
+      if(restored && f.isModified() && !f.fileHandle) {
+        await invoke('report',{message:'PASS recovery '+restored.value})
+        window.testChoice='cancel'
+        await window.desktopClose()
+        if (!f.isModified()) throw new Error('cancel lost changes')
+        window.testChoice='discard'
+        await window.desktopClose()
+        return
+      }
+      if(f?.fileHandle?.name==='恢复测试.drawio') {
+        await invoke('report',{message:'autosave '+f.isAutosave()})
+        ui.editor.autosave=false
+        graph.insertVertex(parent,null,'existing',10,10,100,40)
+        await invoke('new_window')
+        return
+      }
+      if(window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label!=='main') {
+        try { await invoke('read_document',{id:0}); throw new Error('leaked handle') }
+        catch(e) { if(!String(e).includes('Unknown document')) throw e }
+        graph.insertVertex(parent,null,'untitled',10,10,100,40)
+        return
+      }
       if(f && !f.fileHandle) {
         let called = false
         window.showSaveFilePicker = async () => {
@@ -49,7 +102,8 @@ function test() {
           throw new DOMException('Cancelled','AbortError')
         }
         ui.editor.graph.insertVertex(ui.editor.graph.getDefaultParent(),null,'unsaved',0,0,100,50)
-        ui.saveFile(false)
+        window.testChoice='save'
+        await window.desktopClose()
         await new Promise(resolve => setTimeout(resolve,200))
         if(called && f.isModified() && !f.fileHandle) await invoke('report',{message:'PASS blank'})
         await invoke('close_editor')

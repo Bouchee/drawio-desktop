@@ -40,16 +40,51 @@
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
     syncTitle()
+    let draftFile, lastXml, pending = Promise.resolve()
+    function checkpoint(data) {
+      pending = pending.catch(report).then(() => invoke('snapshot',{data}))
+      return pending
+    }
+    let draftError = false
+    setInterval(async () => {
+      const file = ui.getCurrentFile()
+      if (closing || !file || file.savingFile) return
+      try {
+        if (!file.isModified()) {
+          if (draftFile === file && file.fileHandle && lastXml) {
+            await checkpoint(null)
+            lastXml = null
+          }
+          return
+        }
+        const xml = ui.getFileData(true)
+        if (xml === lastXml) return
+        await checkpoint({title:file.getTitle() || 'Diagram.drawio',xml})
+        draftFile = file
+        lastXml = xml
+        draftError = false
+      } catch (e) {
+        if (!draftError) ui.showError('无法保存恢复草稿', String(e), '知道了')
+        draftError = true
+      }
+    }, 2000)
     const saveFile = ui.saveFile.bind(ui)
     ui.saveFile = (forceDialog, success) => {
       const file = ui.getCurrentFile()
-      if (!(file instanceof LocalFile) || file.fileHandle) return saveFile(forceDialog, success)
+      const done = async () => {
+        if (file === ui.getCurrentFile() && !file.isModified()) {
+          lastXml = null
+          await checkpoint(null)
+        }
+        success?.()
+      }
+      if (!(file instanceof LocalFile) || file.fileHandle) return saveFile(forceDialog, done)
       const name = file.getTitle() || ui.defaultFilename
       ui.showSaveFilePicker((fileHandle, desc) => {
         if (ui.getCurrentFile() !== file) return
         Object.assign(file, {fileHandle, desc, title: desc.name, mode: App.MODE_DEVICE})
         ui.setMode(App.MODE_DEVICE)
-        saveFile(false, success)
+        saveFile(false, done)
       }, null, ui.createFileSystemOptions(/\.\w+$/.test(name) ? name : name + ".drawio"))
     }
     ui.saveLocalFile = async (data, filename, mime, encoded) => {
@@ -76,13 +111,39 @@
         ui.showError('磁盘文件已更改或不可用', '请另存为副本，避免覆盖外部修改。', '知道了')
       }
     }, 1500)
+    let closing = false
     window.desktopClose = async () => {
-      const file = ui.getCurrentFile()
-      if (file?.savingFile) return
-      await invoke('close_editor', {warning: file?.isModified() ? mxResources.get('allChangesLost') : null})
+      if (closing) return
+      closing = true
+      try {
+        ui.editor.graph.stopEditing(false)
+        const file = ui.getCurrentFile()
+        if (file?.savingFile) return
+        if (file?.isModified()) {
+          const choice = await invoke('close_choice',{title:file.getTitle() || 'Diagram.drawio'})
+          if (file !== ui.getCurrentFile()) return
+          if (choice === 'save') {
+            ui.saveFile(false, () => {
+              if (file === ui.getCurrentFile() && !file.isModified()) invoke('close_editor')
+            })
+            return
+          }
+          if (choice !== 'discard') return
+        }
+        await checkpoint(null)
+        await invoke('close_editor')
+      } catch (e) { ui.handleError({message:String(e)}) }
+      finally { closing = false }
     }
-    invoke('ready').then(entries => {
-      entries.forEach(window.desktopOpen)
+    invoke('ready').then(([entry, draft]) => {
+      if (entry) window.desktopOpen(entry)
+      if (draft) {
+        const file = new LocalFile(ui,draft.xml,'恢复 - '+draft.title,true)
+        ui.fileLoaded(file)
+        file.setModified(true)
+        draftFile = file
+        lastXml = draft.xml
+      }
       setTimeout(() => {
         const graph = ui.editor.graph
         const cells = graph.getChildVertices(graph.getDefaultParent())

@@ -1,5 +1,8 @@
+mod draft;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use draft::{Draft, Snapshot};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::{
     fs,
     io::{self, Write},
@@ -22,10 +25,26 @@ struct Document {
 #[derive(Default)]
 struct Files {
     docs: Vec<Document>,
-    pending: Vec<Entry>,
+    pending: Option<Entry>,
+    draft: Option<Draft>,
     ready: bool,
 }
-type Store = Mutex<Files>;
+type Store = Mutex<HashMap<String, Files>>;
+fn editor<'a>(
+    map: &'a mut HashMap<String, Files>,
+    window: &WebviewWindow,
+) -> Result<&'a mut Files, String> {
+    map.get_mut(window.label())
+        .ok_or_else(|| "Unknown editor".into())
+}
+fn drafts(app: &tauri::AppHandle) -> PathBuf {
+    if cfg!(debug_assertions) {
+        if let Some(dir) = std::env::var_os("DRAWIO_TEST_DIR") {
+            return PathBuf::from(dir).join("drafts");
+        }
+    }
+    app.path().app_data_dir().expect("app data").join("drafts")
+}
 
 #[derive(PartialEq)]
 struct Version {
@@ -99,7 +118,11 @@ impl Document {
     }
 }
 #[tauri::command]
-async fn pick(name: Option<String>, store: State<'_, Store>) -> Result<Option<Entry>, String> {
+async fn pick(
+    name: Option<String>,
+    window: WebviewWindow,
+    store: State<'_, Store>,
+) -> Result<Option<Entry>, String> {
     let dialog = rfd::AsyncFileDialog::new();
     let selected = if let Some(name) = name {
         let name = Path::new(&name)
@@ -111,12 +134,17 @@ async fn pick(name: Option<String>, store: State<'_, Store>) -> Result<Option<En
         dialog.pick_file().await
     };
     selected
-        .map(|file| store.lock().unwrap().register(file.path().to_owned()))
+        .map(|file| editor(&mut store.lock().unwrap(), &window)?.register(file.path().to_owned()))
         .transpose()
 }
 #[tauri::command]
-fn read_document(id: usize, store: State<Store>) -> Result<serde_json::Value, String> {
-    let files = store.lock().unwrap();
+fn read_document(
+    id: usize,
+    window: WebviewWindow,
+    store: State<Store>,
+) -> Result<serde_json::Value, String> {
+    let mut map = store.lock().unwrap();
+    let files = editor(&mut map, &window)?;
     let doc = files.docs.get(id).ok_or("Unknown document")?;
     let current = stamp(&doc.path).map_err(|e| e.to_string())?;
     let data = if current.is_none() && doc.stamp.is_none() {
@@ -133,11 +161,14 @@ fn read_document(id: usize, store: State<Store>) -> Result<serde_json::Value, St
     Ok(serde_json::json!({"modified":modified,"data":STANDARD.encode(data)}))
 }
 #[tauri::command]
-fn write_document(id: usize, data: String, store: State<Store>) -> Result<(), String> {
+fn write_document(
+    id: usize,
+    data: String,
+    window: WebviewWindow,
+    store: State<Store>,
+) -> Result<(), String> {
     let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
-    store
-        .lock()
-        .unwrap()
+    editor(&mut store.lock().unwrap(), &window)?
         .docs
         .get_mut(id)
         .ok_or("Unknown document")?
@@ -145,16 +176,44 @@ fn write_document(id: usize, data: String, store: State<Store>) -> Result<(), St
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn changed(id: usize, store: State<Store>) -> Result<bool, String> {
-    let files = store.lock().unwrap();
+fn changed(id: usize, window: WebviewWindow, store: State<Store>) -> Result<bool, String> {
+    let mut map = store.lock().unwrap();
+    let files = editor(&mut map, &window)?;
     let doc = files.docs.get(id).ok_or("Unknown document")?;
     Ok(stamp(&doc.path).map_err(|e| e.to_string())? != doc.stamp)
 }
 #[tauri::command]
-fn ready(store: State<Store>) -> Vec<Entry> {
-    let mut files = store.lock().unwrap();
+fn ready(
+    window: WebviewWindow,
+    store: State<Store>,
+) -> Result<(Option<Entry>, Option<Snapshot>), String> {
+    let mut map = store.lock().unwrap();
+    let files = editor(&mut map, &window)?;
     files.ready = true;
-    std::mem::take(&mut files.pending)
+    Ok((
+        files.pending.take(),
+        files
+            .draft
+            .as_ref()
+            .map(Draft::load)
+            .transpose()
+            .map_err(|e| e.to_string())?,
+    ))
+}
+#[tauri::command]
+fn snapshot(
+    window: WebviewWindow,
+    store: State<Store>,
+    data: Option<Snapshot>,
+) -> Result<(), String> {
+    let mut map = store.lock().unwrap();
+    let files = editor(&mut map, &window)?;
+    if let Some(data) = data {
+        Draft::write(&drafts(window.app_handle()), &mut files.draft, data)
+    } else {
+        files.draft.take().map_or(Ok(()), Draft::clear)
+    }
+    .map_err(|e| e.to_string())
 }
 #[tauri::command]
 fn set_title(window: WebviewWindow, title: String) {
@@ -167,34 +226,94 @@ fn report(message: String) {
     }
 }
 #[tauri::command]
-async fn close_editor(window: WebviewWindow, warning: Option<String>) {
-    if let Some(message) = warning {
-        let result = rfd::AsyncMessageDialog::new()
-            .set_level(rfd::MessageLevel::Warning)
-            .set_title("draw.io Tauri")
-            .set_description(message)
-            .set_buttons(rfd::MessageButtons::OkCancel)
-            .show()
-            .await;
-        if result != rfd::MessageDialogResult::Ok {
-            return;
-        }
+async fn close_choice(window: WebviewWindow, title: String) -> String {
+    let result = rfd::AsyncMessageDialog::new()
+        .set_parent(&window)
+        .set_title("是否保存更改？")
+        .set_description(title)
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+            "保存".into(),
+            "不保存".into(),
+            "取消".into(),
+        ))
+        .show()
+        .await;
+    match result {
+        rfd::MessageDialogResult::Custom(v) if v == "保存" => "save",
+        rfd::MessageDialogResult::Custom(v) if v == "不保存" => "discard",
+        _ => "cancel",
     }
-    let _ = window.destroy();
+    .into()
+}
+#[tauri::command]
+fn close_editor(window: WebviewWindow) -> Result<(), String> {
+    window.destroy().map_err(|e| e.to_string())
+}
+fn open_editor(
+    app: &tauri::AppHandle,
+    path: Option<PathBuf>,
+    draft: Option<Draft>,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut config = app.config().app.windows[0].clone();
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    if n > 0 {
+        config.label = format!("editor-{n}");
+    }
+    let mut files = Files {
+        draft,
+        ..Default::default()
+    };
+    if let Some(path) = path {
+        files.pending = Some(files.register(path)?);
+    }
+    app.state::<Store>()
+        .lock()
+        .unwrap()
+        .insert(config.label.clone(), files);
+    if let Err(e) = tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build()) {
+        app.state::<Store>().lock().unwrap().remove(&config.label);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+#[tauri::command]
+async fn new_window(app: tauri::AppHandle) -> Result<(), String> {
+    open_editor(&app, None, None)
+}
+#[tauri::command]
+async fn open_window(window: WebviewWindow) -> Result<(), String> {
+    if let Some(file) = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .pick_file()
+        .await
+    {
+        open_editor(window.app_handle(), Some(file.path().to_owned()), None)?;
+    }
+    Ok(())
 }
 fn main() {
-    let mut files = Files::default();
-    for path in std::env::args_os()
-        .skip(1)
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-    {
-        if let Ok(entry) = files.register(path) {
-            files.pending.push(entry);
-        }
-    }
     tauri::Builder::default()
-        .manage(Mutex::new(files))
+        .manage(Store::default())
+        .setup(|app| {
+            for path in std::env::args_os()
+                .skip(1)
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+            {
+                if let Err(e) = open_editor(app.handle(), Some(path), None) {
+                    eprintln!("{e}")
+                }
+            }
+            for draft in Draft::recover(&drafts(app.handle()))? {
+                open_editor(app.handle(), None, Some(draft))?;
+            }
+            if app.webview_windows().is_empty() {
+                open_editor(app.handle(), None, None)?;
+            }
+            Ok(())
+        })
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation")
                 .on_navigation(|_, url| {
@@ -212,46 +331,59 @@ fn main() {
             ready,
             report,
             set_title,
+            snapshot,
+            close_choice,
+            new_window,
+            open_window,
             close_editor
         ])
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.state::<Store>().lock().unwrap().ready {
-                    api.prevent_close();
-                    let _ = window
-                        .get_webview_window("main")
+            let state = window.state::<Store>();
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if state
+                        .lock()
                         .unwrap()
-                        .eval("window.desktopClose()");
+                        .get(window.label())
+                        .is_some_and(|f| f.ready)
+                    {
+                        api.prevent_close();
+                        if let Some(w) = window.get_webview_window(window.label()) {
+                            let _ = w.eval("window.desktopClose()");
+                        }
+                    }
                 }
+                tauri::WindowEvent::Destroyed => {
+                    state.lock().unwrap().remove(window.label());
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
         .expect("build app")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { ref api, .. } = event {
-                if let Some(window) = app.get_webview_window("main") {
-                    if app.state::<Store>().lock().unwrap().ready {
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                for w in app.webview_windows().into_values() {
+                    if app
+                        .state::<Store>()
+                        .lock()
+                        .unwrap()
+                        .get(w.label())
+                        .is_some_and(|f| f.ready)
+                    {
                         api.prevent_exit();
-                        let _ = window.eval("window.desktopClose()");
+                        let _ = w.eval("window.desktopClose()");
                     }
                 }
             }
-            if let tauri::RunEvent::Opened { urls } = event {
-                let state = app.state::<Store>();
-                let mut files = state.lock().unwrap();
+            tauri::RunEvent::Opened { urls } => {
                 for path in urls.iter().filter_map(|u| u.to_file_path().ok()) {
-                    if let Ok(entry) = files.register(path) {
-                        if files.ready {
-                            let _ = app.get_webview_window("main").unwrap().eval(format!(
-                                "window.desktopOpen({})",
-                                serde_json::to_string(&entry).unwrap()
-                            ));
-                        } else {
-                            files.pending.push(entry);
-                        }
+                    if let Err(e) = open_editor(app, Some(path), None) {
+                        eprintln!("{e}")
                     }
                 }
             }
+            _ => {}
         });
 }
 
