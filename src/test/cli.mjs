@@ -66,6 +66,17 @@ try {
   assert.match(embeddedSvg,/<view\b/)
   assert.match(embeddedSvg,/&lt;mxGraphModel/)
   assert.match(convert('pages.svg','svg.xml','-u').toString(),/Visible-Two/)
+  // At the origin the stroke extends half a unit into the preceding row and column.
+  function sheet(name, positions) {
+    write(name+'.drawio','<mxGraphModel page="0" pageWidth="400" pageHeight="300" pageScale="1"><root>'+
+      '<mxCell id="0"/><mxCell id="1" parent="0"/>'+positions.map(([x,y],i)=>
+        `<mxCell id="${i+2}" parent="1" vertex="1" value="Cell${i}"><mxGeometry x="${x}" y="${y}" width="80" height="30" as="geometry"/></mxCell>`
+      ).join('')+'</root></mxGraphModel>')
+    return PDFDocument.load(convert(name+'.drawio',name+'.pdf'))
+  }
+  assert.equal((await sheet('origin',[[0,0],[820,20]])).getPageCount(),3)
+  assert.equal((await sheet('negative',[[-90,-60],[20,20]])).getPageCount(),4)
+  assert.equal((await sheet('offset',[[850,650]])).getPageCount(),1)
   const pdf = convert(source,'pages.pdf','-g','1..2','-e','--crop','-s','1.2')
   assert.equal((await PDFDocument.load(pdf)).getPageCount(),2)
   assert.match(convert('pages.pdf','pdf.xml','-u').toString(), /Visible-Two/)

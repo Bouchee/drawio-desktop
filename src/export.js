@@ -63,6 +63,22 @@ window.installExports = ui => {
     await document.fonts.ready
     const fit = !!options.across
     const tight = crop || fit
+    // Match upstream export.js on the temporary graph, even with page view off.
+    // Its default view rounds stroke overhang outwards and always includes (0, 0).
+    const pageWidth = graph.pageFormat.width * graph.pageScale
+    const pageHeight = graph.pageFormat.height * graph.pageScale
+    let cols = fit ? options.across : 1
+    let rows = fit ? options.down : 1
+    if (!tight) {
+      graph.getPageSize = () => new mxRectangle(0, 0, pageWidth, pageHeight)
+      const layout = graph.getPageLayout()
+      cols = Math.max(1, layout.width)
+      rows = Math.max(1, layout.height)
+      const {scale, translate} = graph.view
+      graph.view.getBackgroundPageBounds = () => new mxRectangle(
+        scale * (translate.x + layout.x * pageWidth), scale * (translate.y + layout.y * pageHeight),
+        scale * cols * pageWidth, scale * rows * pageHeight)
+    }
     const background = transparent ? null : graph.background && graph.background !== 'none'
       ? graph.background : theme === 'dark' ? '#121212' : '#ffffff'
     const root = graph.getSvg(background, 1, tight ? border : 0, false, null, true,
@@ -72,11 +88,8 @@ window.installExports = ui => {
     await new Promise(resolve => ui.editor.convertImages(root, resolve))
     const drawingWidth = parseInt(root.getAttribute('width'))
     const drawingHeight = parseInt(root.getAttribute('height'))
-    const width = crop ? drawingWidth : Math.round(graph.pageFormat.width * graph.pageScale)
-    const height = crop ? drawingHeight : Math.round(graph.pageFormat.height * graph.pageScale)
-    const bounds = graph.view.getBackgroundPageBounds()
-    const cols = fit ? options.across : crop ? 1 : Math.round(bounds.width / graph.view.scale / width)
-    const rows = fit ? options.down : crop ? 1 : Math.round(bounds.height / graph.view.scale / height)
+    const width = crop ? drawingWidth : pageWidth
+    const height = crop ? drawingHeight : pageHeight
     const units = fit ? Math.max(drawingWidth / (width * cols), drawingHeight / (height * rows)) : 1
     const tileWidth = width * units
     const tileHeight = height * units
