@@ -39,7 +39,8 @@ try {
     checkRun([pdf],/PASS PDF save/)
     assert.deepEqual(readFileSync(dir+'/.编辑.drawio.pdf.bkp'),beforePdf)
     assert.equal(readFileSync(pdf).subarray(0,5).toString(),'%PDF-')
-    checkRun([pdf],/PASS PDF reopened/)
+    assert.match(checkRun([pdf],/PASS PDF reopened/),/PASS PDF autosave/)
+    checkRun([pdf],/PASS automatic change reopened/)
     const discard=dir+'/放弃.drawio'
     const original=readFileSync(file)
     writeFileSync(discard,original)
@@ -130,8 +131,26 @@ function test(testExports,testMenu,testSync) {
         return
       }
       if(f?.fileHandle?.name==='编辑.drawio.pdf'){
-        if(graph.getChildVertices(parent).some(c=>c.value==='saved in place')) {
+        const values = graph.getChildVertices(parent).map(c=>c.value)
+        if(values.includes('autosaved edit')) {
+          await invoke('report',{message:'PASS automatic change reopened'})
+        } else if(values.includes('saved in place')) {
           await invoke('report',{message:'PASS PDF reopened'})
+          // Keep the real preference untouched in this disposable test window.
+          const storage = Storage.prototype
+          const {getItem,setItem}=storage
+          let pref=null
+          storage.getItem=function(k){return k==='desktop.pdfAutosave'?pref:getItem.call(this,k)}
+          storage.setItem=function(k,v){if(k==='desktop.pdfAutosave')pref=v;else setItem.call(this,k,v)}
+          ui.confirm=(_,yes)=>yes()
+          if(f.isAutosave()) throw Error('PDF autosave default')
+          window.desktopMenu('pdfAutosave')
+          if(!f.isAutosave()) throw Error('PDF autosave enable')
+          graph.insertVertex(parent,null,'autosaved edit',45,240,140,60)
+          for(let i=0;i<150 && f.isModified();i++) await new Promise(resolve=>setTimeout(resolve,100))
+          window.desktopMenu('pdfAutosave')
+          if(!f.isModified() && !f.isAutosave()) await invoke('report',{message:'PASS PDF autosave'})
+          await invoke('snapshot',{data:null})
         } else {
           graph.insertVertex(parent,null,'saved in place',60,130,140,60)
           await new Promise(resolve=>ui.saveFile(false,resolve))
