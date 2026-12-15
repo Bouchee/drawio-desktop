@@ -15,6 +15,12 @@ window.installMac = ui => {
   if (window.desktopCli) return
   window.addEventListener('focus', refreshFonts)
 
+  ui.editor.autosave = mxSettings.getAutosave()
+  ui.editor.addListener('autosaveChanged', () => {
+    mxSettings.setAutosave(ui.editor.autosave)
+    mxSettings.save()
+  })
+
   // After loading the bundle, show Automatic for an empty preference.
   window.mxLanguage = localStorage.getItem('desktop.language') || ''
   const setLanguage = ui.setAndPersistLanguage.bind(ui)

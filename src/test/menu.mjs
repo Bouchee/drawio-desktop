@@ -4,6 +4,11 @@ export async function testMenu(ui, invoke) {
   const label = '窗口间复制 🎨'
   const check = (ok, step) => { if (!ok) throw new Error('menu: ' + step) }
   check(!isLocalStorage && ui.menus.get('language'), 'language menu enabled')
+  check(ui.actions.get('scratchpad') && ui.isScratchpadEnabled(), 'scratchpad available')
+  const unit = graph.view.unit
+  graph.view.setUnit(unit === mxConstants.POINTS ? mxConstants.INCHES : mxConstants.POINTS)
+  check(JSON.parse(localStorage.getItem(mxSettings.key))?.unit === graph.view.unit, 'persist units')
+  graph.view.setUnit(unit)
   ui.actions.get('simpleSettings').funct()
   const languages = [...document.querySelectorAll('.geDialog select')].find(
     select => [...select.options].some(option => option.text === '简体中文'))

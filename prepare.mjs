@@ -34,8 +34,16 @@ replace(out+'/index.html',/<script src="js\/bootstrap\.js">/,`<meta http-equiv="
 ${scripts.map(name => `<script src="${name}"></script>`).join('\n')}
 <script src="js/bootstrap.js">`)
 const bootstrap = out+'/js/bootstrap.js'
-// Expose only the language menu. Enabling browser storage globally changes file startup.
-replace(out+'/js/app.min.js', /mxClient\.IS_CHROMEAPP\|\|isLocalStorage(?=\)\{\w+\.updateOfflineLanguages\(\))/, '$&||!window.desktopCli')
+// Keep browser document storage off. Only enable editor preferences and the
+// local scratchpad. Assert the upstream guards still exist after upgrades.
+const editor = out+'/js/app.min.js'
+const allowDesktop = '(isLocalStorage||!window.desktopCli)'
+replace(editor,/isLocalStorage(?=\)\{\w+\.updateOfflineLanguages\(\))/,allowDesktop)
+replace(editor,/isLocalStorage(?=&&\s*"undefined"!==typeof JSON\)try\{delete mxSettings\.settings\.isNew)/,allowDesktop)
+replace(editor,/isLocalStorage(?=&&\s*"undefined"!==typeof JSON&&mxSettings\.parse)/,allowDesktop)
+replace(editor,/isLocalStorage(?=&&localStorage\.removeItem\(mxSettings\.key\))/,allowDesktop)
+replace(editor,/isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP\)[^;]{0,65}"scratchpad")/g,allowDesktop)
+replace(editor,/isLocalStorage(?=\|\|mxClient\.IS_CHROMEAPP\)&&window\.setTimeout\(mxUtils\.bind\(this,\s*function\(\)\{try\{var \w+=decodeURIComponent)/,allowDesktop)
 replace(bootstrap,/App\.main\(\);/,'if(window.cliProfile) window.cliProfile.app=Date.now(); App.main(window.desktopReady);')
 replace(bootstrap,/var mxIsElectron = [^;]+;/,`var mxIsElectron = false;
 if (!window.desktopCli) urlParams['ui'] = 'fusion';
@@ -48,6 +56,10 @@ replace(bootstrap,/\/\/ Changes paths for local development environment[\s\S]*?(
 if(window.cliProfile) window.cliProfile.bootstrap=Date.now();
 mxscript('js/PreConfig.js', function() {
     mxscript('js/app.min.js', function() {
+        if (!window.desktopCli) {
+            Editor.isSettingsEnabled = () => true;
+            EditorUi.prototype.isScratchpadEnabled = () => true;
+        }
         if (!window.desktopCli && !window.mxLanguage) {
             window.mxLanguage = mxClient.language = localStorage.getItem('desktop.language') || window.systemDiagramLanguage();
         }
