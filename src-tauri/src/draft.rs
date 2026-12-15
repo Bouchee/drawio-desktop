@@ -27,8 +27,15 @@ impl Draft {
         *current = Some(draft);
         Ok(Some(data))
     }
-    pub fn clear(self) -> io::Result<()> {
-        fs::remove_file(self.path)
+    pub fn clear(current: &mut Option<Self>) -> io::Result<()> {
+        if let Some(draft) = current {
+            // Keep the lock and path available for a retry if removal fails.
+            match fs::remove_file(&draft.path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => *current = None,
+            }
+        }
+        Ok(())
     }
     pub fn write(dir: &Path, current: &mut Option<Self>, data: Snapshot) -> io::Result<()> {
         fs::create_dir_all(dir)?;
@@ -91,7 +98,16 @@ fn recovers_only_closed_sessions() {
     for _ in 0..2 {
         assert_eq!(Draft::load(&mut restored).unwrap().unwrap().xml, "two");
     }
-    restored.unwrap().clear().unwrap();
+    let path = restored.as_ref().unwrap().path.clone();
+    let moved = dir.path().join("moved");
+    fs::rename(&path, &moved).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(Draft::clear(&mut restored).is_err());
+    assert!(restored.is_some());
+    fs::remove_dir(&path).unwrap();
+    fs::rename(moved, path).unwrap();
+    Draft::clear(&mut restored).unwrap();
+    assert!(restored.is_none());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 

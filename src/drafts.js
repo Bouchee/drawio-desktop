@@ -1,0 +1,47 @@
+// One native draft per window. Update the deduplication key only after a successful write.
+window.createDrafts = (ui, snapshot) => {
+  let owner, saved, warned = false
+  let pending = Promise.resolve()
+
+  function enqueue(file, data, preserve = false) {
+    const result = pending.then(async () => {
+      if (file && owner === file && saved?.title === data.title && saved.xml === data.xml) return
+      await snapshot({data,preserve})
+      owner = file
+      saved = data
+      warned = false
+    })
+    // Each caller receives its own error. Failed writes must not block subsequent retries.
+    pending = result.catch(() => {})
+    return result
+  }
+
+  const clear = () => enqueue(null,null)
+  const checkpoint = file => enqueue(file,{
+    title:file.getTitle() || 'Diagram.drawio', xml:ui.getFileData(true)
+  })
+  return {
+    clear, checkpoint,
+    async tick() {
+      const file = ui.getCurrentFile()
+      if (!file || file.savingFile) return
+      try {
+        if (file.isModified()) await checkpoint(file)
+        else if (owner && (file !== owner || file.fileHandle)) await clear()
+      } catch (e) {
+        if (!warned) ui.showError('无法保存恢复草稿',String(e),'知道了')
+        warned = true
+      }
+    },
+    restore(draft) {
+      const file = new LocalFile(ui,draft.xml,'恢复 - '+draft.title,true)
+      ui.fileLoaded(file)
+      if (ui.fileLoadedError || ui.getCurrentFile() !== file) {
+        return enqueue(null,null,true)
+      }
+      file.setModified(true)
+      owner = file
+      saved = {title:file.getTitle(),xml:draft.xml}
+    }
+  }
+}

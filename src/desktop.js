@@ -88,41 +88,19 @@
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
     syncTitle()
-    let draftFile, lastXml, pending = Promise.resolve()
-    function checkpoint(data) {
-      pending = pending.catch(report).then(() => invoke('snapshot',{data}))
-      return pending
-    }
-    let draftError = false
-    setInterval(async () => {
-      const file = ui.getCurrentFile()
-      if (closing || !file || file.savingFile) return
-      try {
-        if (!file.isModified()) {
-          if (draftFile === file && file.fileHandle && lastXml) {
-            await checkpoint(null)
-            lastXml = null
-          }
-          return
-        }
-        const xml = ui.getFileData(true)
-        if (file === draftFile && xml === lastXml) return
-        await checkpoint({title:file.getTitle() || 'Diagram.drawio',xml})
-        draftFile = file
-        lastXml = xml
-        draftError = false
-      } catch (e) {
-        if (!draftError) ui.showError('无法保存恢复草稿', String(e), '知道了')
-        draftError = true
-      }
-    }, 2000)
+    const drafts = window.createDrafts(ui, payload => invoke('snapshot',payload))
+    let closing = false
+    setInterval(() => { if (!closing) drafts.tick() },2000)
     const saveFile = ui.saveFile.bind(ui)
     ui.saveFile = (forceDialog, success) => {
       const file = ui.getCurrentFile()
       const done = async () => {
         if (file === ui.getCurrentFile() && !file.isModified()) {
-          await checkpoint(null)
-          lastXml = null
+          try { await drafts.clear() }
+          catch (e) {
+            ui.showError('图纸已保存，无法清除恢复草稿',String(e),'知道了')
+            return
+          }
         }
         success?.()
       }
@@ -232,7 +210,6 @@
         if (enabled && pdfName(file?.fileHandle?.name)) file.clearAutosave()
       })
     }
-    let closing = false
     window.desktopClose = async () => {
       if (closing) return
       closing = true
@@ -247,7 +224,7 @@
           let choice
           try {
             const title = file.getTitle() || 'Diagram.drawio'
-            await checkpoint({title,xml:ui.getFileData(true)})
+            await drafts.checkpoint(file)
             choice = await invoke('close_choice',{title})
           } finally {
             if (resume && choice !== 'save' && choice !== 'discard' &&
@@ -262,7 +239,7 @@
           }
           if (choice !== 'discard') return
         }
-        await checkpoint(null)
+        await drafts.clear()
         await invoke('close_editor')
       } catch (e) { ui.handleError({message:String(e)}) }
       finally { closing = false }
@@ -271,18 +248,9 @@
     window.installMenu(ui)
     window.installSync(ui,handle)
     window.installLibraries(ui,handle)
-    invoke('ready').then(([entry, draft]) => {
+    invoke('ready').then(async ([entry, draft]) => {
       if (entry) window.desktopOpen(entry)
-      if (draft) {
-        const file = new LocalFile(ui,draft.xml,'恢复 - '+draft.title,true)
-        ui.fileLoaded(file)
-        if (ui.fileLoadedError || ui.getCurrentFile() !== file) {
-          return invoke('snapshot',{data:null, preserve:true})
-        }
-        file.setModified(true)
-        draftFile = file
-        lastXml = draft.xml
-      }
+      if (draft) await drafts.restore(draft)
       setTimeout(() => {
         const graph = ui.editor.graph
         const cells = graph.getChildVertices(graph.getDefaultParent())

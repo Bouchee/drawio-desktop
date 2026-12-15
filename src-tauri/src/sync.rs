@@ -228,13 +228,7 @@ fn remember(window: &WebviewWindow, doc: &mut Document) {
         return;
     }
     let path = &doc.path;
-    if !matches!(
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("drawio" | "xml" | "png" | "svg" | "pdf" | "vsdx" | "mmd" | "mermaid")
-    ) {
+    if !crate::diagram_path(path) {
         return;
     }
     if let Err(error) = update_recent(&recent_path(window.app_handle()), Some(path)) {

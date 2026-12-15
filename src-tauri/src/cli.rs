@@ -142,21 +142,7 @@ fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> i
         if kind.is_dir() && recursive && path != skip {
             inputs(&path, true, skip, out)?
         }
-        if kind.is_file()
-            && matches!(
-                extension(&path).as_str(),
-                "drawio"
-                    | "dio"
-                    | "xml"
-                    | "png"
-                    | "svg"
-                    | "pdf"
-                    | "csv"
-                    | "vsdx"
-                    | "mmd"
-                    | "mermaid"
-            )
-        {
+        if kind.is_file() && (crate::diagram_path(&path) || extension(&path) == "csv") {
             out.push(path)
         }
     }
@@ -584,6 +570,30 @@ mod tests {
         assert_eq!(fs::read(output.join("c.svg")).unwrap(), b"third");
     }
 
+    #[test]
+    fn recursive_import_matches_desktop_formats_and_cli_csv() {
+        let dir = tempfile::tempdir().unwrap();
+        let formats = [
+            "drawio", "DIO", "xml", "png", "svg", "pdf", "vsdx", "VsTx", "vssx", "vsd", "vst",
+            "vss", "mmd", "mermaid",
+        ];
+        for ext in formats {
+            let path = dir.path().join(format!("sample.{ext}"));
+            assert!(crate::diagram_path(&path));
+            fs::write(path, b"").unwrap();
+        }
+        for ext in ["csv", "vdx", "vsx", "txt"] {
+            let path = dir.path().join(format!("sample.{ext}"));
+            assert!(!crate::diagram_path(&path));
+            fs::write(path, b"").unwrap();
+        }
+        let mut found = vec![];
+        inputs(dir.path(), true, Path::new(""), &mut found).unwrap();
+        assert_eq!(found.len(), formats.len() + 1);
+        assert!(found
+            .iter()
+            .all(|p| crate::diagram_path(p) || extension(p) == "csv"));
+    }
     #[test]
     fn recursive_plan_skips_hidden_files_and_refuses_redirected_subfolders() {
         let d = tempfile::tempdir().unwrap();

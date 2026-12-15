@@ -32,6 +32,32 @@ struct Files {
     draft: Option<Draft>,
     ready: bool,
 }
+// Visio 2003 XML (VDX/VSX) cannot be converted by the offline importer.
+fn diagram_path(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some(
+            "drawio"
+                | "dio"
+                | "xml"
+                | "png"
+                | "svg"
+                | "pdf"
+                | "vsdx"
+                | "vstx"
+                | "vssx"
+                | "vsd"
+                | "vst"
+                | "vss"
+                | "mmd"
+                | "mermaid"
+        )
+    )
+}
+
 type Store = Mutex<HashMap<String, Files>>;
 fn editor<'a>(
     map: &'a mut HashMap<String, Files>,
@@ -97,7 +123,7 @@ fn snapshot(
         files.draft = None;
         Ok(())
     } else {
-        files.draft.take().map_or(Ok(()), Draft::clear)
+        Draft::clear(&mut files.draft)
     }
     .map_err(|e| e.to_string())
 }

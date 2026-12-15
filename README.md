@@ -36,7 +36,7 @@ exe="release/draw.io Tauri.app/Contents/MacOS/drawio-tauri"
 "$exe" -x -u -o "导入.xml" "流程.mmd"
 ```
 
-- 输入支持 drawio、dio、XML、含图纸的 PNG/SVG/PDF、Mermaid、CSV 和 VSDX。转换结果取决于上游格式解析器。输出支持 PDF、PNG、JPEG、SVG、XML、HTML 和 JSON。
+- 输入支持 drawio、dio、XML、含图纸的 PNG/SVG/PDF、Mermaid、CSV 和 VSDX。目录扫描和最近文件还识别 VSTX、VSSX 及二进制 VSD、VST、VSS。离线导入不支持 VDX 和 VSX。转换结果取决于上游格式解析器。输出支持 PDF、PNG、JPEG、SVG、XML、HTML 和 JSON。
 - 单文件指定输出扩展名时，扩展名优先于 `-f`。批量导出保留相对目录。递归扫描跳过隐藏项和符号链接。建议使用独立的输出目录。目标已存在时默认替换，`-k` 跳过已有文件。拒绝覆盖输入文件和重复输出路径。
 - 页码从 1 开始，图层从 0 开始。图像和 PDF 默认第一页，XML 默认全部页。PNG/JPEG 每次选一页。用 `-a` 导出全部页或 `-g 2..4` 选择连续页。用 `-e` 嵌入可编辑图纸。透明 PDF 需要 macOS 14 或更新版本。
 - 退出码 0 表示完成或按要求跳过，1 表示转换或文件处理失败，2 表示参数解析失败。单个渲染失败后继续处理队列。建议自动化任务显式设置 `--timeout`，默认 0 表示不限时。进度写入标准输出，错误写入标准错误。

@@ -8,7 +8,7 @@
     "prepare:web": "node prepare.mjs",
     "start": "npm run prepare:web && cargo run --manifest-path src-tauri/Cargo.toml",
     "build": "tauri build --target aarch64-apple-darwin --bundles app",
-    "test": "npm run prepare:web && cargo test --manifest-path src-tauri/Cargo.toml && node --test legacy/src/test/*.test.js",
+    "test": "npm run prepare:web && cargo test --manifest-path src-tauri/Cargo.toml && node --test src/test/drafts.mjs legacy/src/test/*.test.js",
     "smoke": "node prepare.mjs --smoke && node src/test/smoke.mjs"
   },
   "devDependencies": {

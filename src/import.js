@@ -8,6 +8,7 @@ window.diagramImport = {
   },
 
   async convert(ui, file, name, mermaidImage = false) {
+    if (/\.(vdx|vsx)$/i.test(name)) throw Error('离线导入不支持 Visio 2003 XML，请先转换为 VSDX')
     if (EditorUi.isVisioFilename(name)) {
       return new Promise((resolve,reject) => ui.importVisio(file,resolve,reject,name))
     }
