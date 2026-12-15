@@ -5,6 +5,12 @@
     const invoke = window.__TAURI__.core.invoke
     const fail = error => ui.handleError({message:String(error)})
     const graph = ui.editor.graph
+    // Use draw.io's shared resize box for large selections. Recreating individual
+    // sizers on zoom and undo dominates WebKit redraw time. Honor explicit settings.
+    const sharedHandles = graph.isMultiSelectionHandlesEnabled.bind(graph)
+    graph.isMultiSelectionHandlesEnabled = () => sharedHandles() ||
+      (Editor.featureConfig?.multiSelectionHandles == null && graph.getSelectionCount() >= 20)
+
     const open = graph.openLink
     graph.openLink = function(href, ...args) {
       if (!/^\s*(https?:|mailto:)/i.test(href)) return open.call(this,href,...args)
