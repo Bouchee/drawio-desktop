@@ -9,7 +9,7 @@ window.installMenu = ui => {
   const newDiagram = ui.actions.get('new').funct
   ui.actions.get('new').funct = () => ui.getCurrentFile() ? openWindow('new_window') : newDiagram()
   ui.actions.get('open').funct = () => openWindow('open_window')
-  ui.actions.get('close').funct = () => window.desktopClose()
+  ui.actions.get('close').funct = () => window.desktopClose(true)
   ui.actions.addAction('newLibrary...', () => ui.showLibraryDialog(null,null,null,null,App.MODE_DEVICE))
   ui.actions.addAction('openLibrary...', () => ui.pickLibrary(App.MODE_DEVICE))
   ui.actions.addAction('exit', () => openWindow('quit_editors'))

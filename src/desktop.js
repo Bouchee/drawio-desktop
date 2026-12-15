@@ -225,14 +225,24 @@
         if (enabled && pdfName(file?.fileHandle?.name)) file.clearAutosave()
       })
     }
-    window.desktopClose = async () => {
+    window.desktopClose = async (keepWindow = false) => {
       if (closing) return
       closing = true
       try {
         ui.editor.graph.stopEditing(false)
         const file = ui.getCurrentFile()
         if (file?.savingFile) return
-        if (file?.isModified()) {
+        const finish = async (discard = false) => {
+          if (file !== ui.getCurrentFile()) return
+          if (!keepWindow) return invoke('close_editor')
+          const blank = new LocalFile(ui,ui.emptyDiagramXml,null,true)
+          // DrawioFile.close autosaves a modified file when fileLoaded replaces it.
+          if (discard) file.setModified(false)
+          ui.fileLoaded(blank)
+          if (!ui.fileLoadedError && ui.getCurrentFile() === blank) await file?.fileHandle?.release?.()
+        }
+        const modified = file?.isModified()
+        if (modified) {
           // An outstanding autosave must not commit changes while the user considers Discard.
           const resume = file.autosaveThread != null
           file.clearAutosave()
@@ -248,14 +258,14 @@
           if (file !== ui.getCurrentFile()) return
           if (choice === 'save') {
             ui.saveFile(false, () => {
-              if (file === ui.getCurrentFile() && !file.isModified()) invoke('close_editor')
+              if (!file.isModified()) finish().catch(e => ui.handleError({message:String(e)}))
             })
             return
           }
           if (choice !== 'discard') return
         }
         await drafts.clear()
-        await invoke('close_editor')
+        await finish(modified)
       } catch (e) { ui.handleError({message:String(e)}) }
       finally { closing = false }
     }

@@ -78,6 +78,7 @@ try {
     console.log(closed.stderr)
     assert.equal(closed.status,0)
     assert.match(closed.stderr,/PASS delayed discard/)
+    assert.match(closed.stderr,/PASS discard without save/)
     assert.deepEqual(readFileSync(discard),original)
     const exportFile=dir+'/导出.drawio'
     writeFileSync(exportFile,readFileSync(file))
@@ -136,6 +137,7 @@ try {
   console.log(recovered.stderr)
   assert.equal(recovered.status,0)
   for(const name of ['existing','untitled']) assert.match(recovered.stderr,new RegExp('PASS recovery '+name))
+  assert.match(recovered.stderr,/PASS close diagram keeps window/)
   assert.deepEqual(readdirSync(drafts),[])
   assert.equal(readFileSync(source,'utf8'),initial)
 } finally {rmSync(dir,{recursive:true,force:true})}
@@ -286,6 +288,12 @@ function test(testExports,testMenu,testSync,testLibrary) {
           await invoke('report',{message:f.isModified()?'PASS delayed discard':'FAIL saved during prompt'})
           resolve('discard')
         },f.autosaveDelay+800))
+        const save = f.save
+        let saves = 0
+        f.save = function(...args) { saves++; return save.apply(this,args) }
+        await ui.actions.get('close').funct()
+        if (saves || ui.getCurrentFile() === f) throw Error('discard triggered save or failed to close')
+        await invoke('report',{message:'PASS discard without save'})
         await window.desktopClose()
         return
       }
@@ -300,6 +308,19 @@ function test(testExports,testMenu,testSync,testLibrary) {
       const restored=graph.getChildVertices(parent).find(c=>['existing','untitled'].includes(c.value))
       if(restored && f.isModified() && !f.fileHandle) {
         await invoke('report',{message:'PASS recovery '+restored.value})
+        const closeFile = ui.actions.get('close')
+        window.testChoice='cancel'
+        await closeFile.funct()
+        if (ui.getCurrentFile() !== f || !f.isModified()) throw Error('close cancelled but file changed')
+        if (restored.value === 'untitled') {
+          window.testChoice='discard'
+          await closeFile.funct()
+          const blank=ui.getCurrentFile()
+          if (!blank || blank === f || blank.fileHandle || blank.isModified() ||
+              graph.getChildVertices(graph.getDefaultParent()).length) throw Error('close did not leave a blank diagram')
+          await invoke('report',{message:'PASS close diagram keeps window'})
+          return window.desktopClose()
+        }
         window.testChoice='cancel'
         await window.desktopClose()
         if (!f.isModified()) throw new Error('cancel lost changes')
