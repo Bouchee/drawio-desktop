@@ -1,3 +1,17 @@
+window.transformDiagram = async (ui, job) => {
+  if (job.normalize) ui.editor.graph.normalizeModel()
+  if (job.layout) {
+    // The editor reports layout errors through handleError instead of the callback.
+    const original = ui.handleError
+    try {
+      await new Promise((resolve,reject) => {
+        ui.handleError = reject
+        ui.executeLayoutSpec(job.layout,resolve)
+      })
+    } finally { ui.handleError = original }
+  }
+}
+
 window.renderCli = async (ui, job) => {
   const {name, data, format, width, height, size = 'diagram', border = 0} = job
   const graph = ui.editor.graph
@@ -54,7 +68,10 @@ window.renderCli = async (ui, job) => {
       if (page !== node) page.replaceChildren(model)
     }
   }
+  graph.fixedGraphBounds = null
   ui.setFileData(mxUtils.getXml(node))
+  await window.transformDiagram(ui,job)
+  if (job.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
   const diagram = () => ui.getFileData(true, null, null, null, true, false, null, null, null, !!job.uncompressed)
   if (format === 'xml') return encode(diagram())
   if (format === 'json') return encode(JSON.stringify(ui.createJsonForExport(true, !!job.embed, false, false), null, 2))
@@ -65,7 +82,7 @@ window.renderCli = async (ui, job) => {
   await document.fonts.ready
   const theme = job.theme === 'dark' ? 'dark' : 'light'
   if (format === 'pdf') {
-    return ui.desktopPdf({from:1, to:to-from+1, crop:job.crop, scale:job.scale ?? 1, border,
+    return ui.desktopPdf({from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
       width, height, transparent:job.transparent, theme, embed:job.embed, xml:job.embed ? diagram() : null})
   }
 

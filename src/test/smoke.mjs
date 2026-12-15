@@ -1,3 +1,4 @@
+import {checkLibraries,testLibrary} from './library.mjs'
 import {testSync} from './sync.mjs'
 import {testExports} from './export.mjs'
 import {testMenu} from './menu.mjs'
@@ -15,7 +16,7 @@ try {
   const bridge = web+'/desktop.js'
   writeFileSync(bridge,readFileSync(bridge,'utf8').replace('const invoke = window.__TAURI__.core.invoke',
     "const invoke = (cmd,data) => cmd === 'close_choice' ? window.testChoice : window.__TAURI__.core.invoke(cmd,data)"))
-  appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+','+testSync.toString()+')')
+  appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+','+testSync.toString()+','+testLibrary.toString()+')')
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({build:{frontendDist:web}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
   assert.equal(build.status,0)
@@ -28,6 +29,7 @@ try {
       assert.match(result.stderr,pattern)
       return result.stderr
     }
+    checkLibraries(dir,checkRun)
     const sync=dir+'/同步.drawio'
     writeFileSync(sync,readFileSync(file))
     assert.match(checkRun([sync],/PASS sync/),/PASS recent reopen/)
@@ -110,7 +112,7 @@ try {
   assert.equal(readFileSync(source,'utf8'),initial)
 } finally {rmSync(dir,{recursive:true,force:true})}
 
-function test(testExports,testMenu,testSync) {
+function test(testExports,testMenu,testSync,testLibrary) {
   const ready=window.desktopReady
   window.desktopReady=ui=>{
     ready(ui)
@@ -118,6 +120,11 @@ function test(testExports,testMenu,testSync) {
     const invoke=window.__TAURI__.core.invoke
     setTimeout(async()=>{
       const f=ui.getCurrentFile()
+      try { if (await testLibrary(ui,invoke)) return }
+      catch(e) {
+        await invoke('report',{message:'FAIL '+String(e)+' '+e.stack})
+        return invoke('close_editor')
+      }
 
       await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
       const graph=ui.editor.graph

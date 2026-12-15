@@ -1,3 +1,4 @@
+import {visio} from './visio.mjs'
 import assert from 'node:assert/strict'
 import {execFileSync, spawnSync} from 'node:child_process'
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
@@ -30,26 +31,15 @@ function write(file, data) {
   writeFileSync(join(dir,file), data)
 }
 
-// A minimal Visio package with a real page relationship and a text shape.
-function visio() {
-  const ns = 'http://schemas.microsoft.com/office/visio/2012/main'
-  const rel = 'http://schemas.openxmlformats.org/package/2006/relationships'
-  mkdirSync(join(dir,'visio/pages/_rels'), {recursive:true})
-  write('visio/document.xml', `<VisioDocument xmlns="${ns}"/>`)
-  write('visio/pages/pages.xml', `<Pages xmlns="${ns}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-    <Page ID="0" Name="Sheet" NameU="Sheet"><PageSheet><Cell N="PageWidth" V="8"/><Cell N="PageHeight" V="11"/>
-    <Cell N="PageScale" V="1"/><Cell N="DrawingScale" V="1"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`)
-  write('visio/pages/_rels/pages.xml.rels', `<Relationships xmlns="${rel}"><Relationship Id="rId1"
-    Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`)
-  write('visio/pages/page1.xml', `<PageContents xmlns="${ns}"><Shapes><Shape ID="1" Type="Shape">
-    <Cell N="PinX" V="2"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
-    <Cell N="LocPinX" V="1"/><Cell N="LocPinY" V="0.5"/><Text>VisioText</Text></Shape></Shapes></PageContents>`)
-  execFileSync('/usr/bin/zip',['-qr','sheet.vsdx','visio'],{cwd:dir})
-}
 try {
   const source = '中文.drawio'
   const xml = '<mxfile>' + page('One') + page('Two') + '</mxfile>'
   write(source, xml)
+  const aligned = [0,1].map(i => convert(source,'layer'+i+'.png','--layers',String(i),'--all-layers-bounds'))
+  assert.deepEqual(aligned[0].subarray(16,24),aligned[1].subarray(16,24))
+  assert.match(convert(source,'dark.svg','--svg-theme','dark').toString(),/<svg/)
+  assert.match(convert(source,'layout.xml','-u','--normalize','--layout','verticalFlow').toString(),/mxGeometry/)
+  run(['--layout','unknown-layout','-o','bad.xml',source],1)
   const png = convert(source,'image.png','-p','2','--width','384','-b','8','-t','-e')
   assert.equal(png.readUInt32BE(16), 384)
   assert.equal(png[25], 6)
@@ -90,7 +80,7 @@ try {
   assert.match(readFileSync(join(dir,'converted/sub/graph.xml'),'utf8'),/MermaidA/)
   assert.match(readFileSync(join(dir,'converted/list.xml'),'utf8'),/CsvExample/)
   assert.match(convert('batch/sub/graph.mmd','static.xml','-u','--mermaid-image','true').toString(),/shape=image/)
-  visio()
+  visio(dir)
   assert.match(convert('sheet.vsdx','visio.xml','-u').toString(),/VisioText/)
   write('first.json','protected')
   run(['-k','-o','first.json',source])

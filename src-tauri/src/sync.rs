@@ -11,13 +11,13 @@ use std::{
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 pub(crate) struct Document {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     stamp: Option<Version>,
     baseline: Option<Vec<u8>>,
     // Keep the File API descriptor stable across metadata-only cloud replacements.
     modified: u64,
     backup: bool,
-    listed: bool,
+    pub(crate) listed: bool,
     released: bool,
 }
 
@@ -87,7 +87,7 @@ impl Files {
         Ok(Entry { id, name })
     }
 
-    fn document(&mut self, id: usize) -> Result<&mut Document, String> {
+    pub(crate) fn document(&mut self, id: usize) -> Result<&mut Document, String> {
         self.docs
             .get_mut(id)
             .filter(|d| !d.released)
@@ -225,7 +225,7 @@ fn remember(window: &WebviewWindow, doc: &mut Document) {
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase)
             .as_deref(),
-        Some("drawio" | "xml" | "png" | "svg" | "pdf")
+        Some("drawio" | "xml" | "png" | "svg" | "pdf" | "vsdx" | "mmd" | "mermaid")
     ) {
         return;
     }
@@ -258,13 +258,16 @@ pub(crate) async fn open_recent(app: AppHandle, path: PathBuf) -> Result<(), Str
 
 #[tauri::command]
 pub(crate) fn read_document(
+    library: Option<bool>,
     id: usize,
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<serde_json::Value, String> {
     let mut map = store.lock().unwrap();
     let doc = editor(&mut map, &window)?.document(id)?;
-    remember(&window, doc);
+    if library != Some(true) {
+        remember(&window, doc);
+    }
     // Each handle reads its own snapshot. Only explicit refresh can adopt external edits.
     Ok(
         serde_json::json!({"modified":doc.modified,"data":STANDARD.encode(doc.baseline.as_deref().unwrap_or_default())}),

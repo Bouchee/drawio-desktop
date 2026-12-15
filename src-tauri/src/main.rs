@@ -2,6 +2,8 @@ mod cli;
 use clap::Parser;
 mod draft;
 mod export;
+mod library;
+mod mac;
 mod menu;
 mod sync;
 use sync::Document;
@@ -155,7 +157,7 @@ fn open_editor(
         .lock()
         .unwrap()
         .insert(config.label.clone(), files);
-    if let Err(e) = tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build()) {
+    if let Err(e) = mac::build(app, &config, n) {
         app.state::<Store>().lock().unwrap().remove(&config.label);
         return Err(e.to_string());
     }
@@ -191,6 +193,7 @@ fn main() {
     tauri::Builder::default()
         .menu(menu::build)
         .on_menu_event(menu::dispatch)
+        .manage(mac::Launch::from_args(&args))
         .manage(Store::default())
         .setup(move |app| {
             for path in args.inputs.into_iter().filter(|p| p.is_file()) {
@@ -216,12 +219,19 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
+            mac::font_book,
+            mac::open_external,
+            menu::copy_png,
+            menu::update_menu,
             export::local_fonts,
             export::print_preview,
             #[cfg(debug_assertions)]
             menu::test_select_all,
             #[cfg(debug_assertions)]
             menu::test_clipboard,
+            library::restore_libraries,
+            library::remember_library,
+            library::forget_library,
             pick,
             export::capture_pdf,
             sync::read_document,

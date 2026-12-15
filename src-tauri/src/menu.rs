@@ -1,5 +1,5 @@
 use tauri::{
-    menu::{Menu, MenuEvent, MenuItem, SubmenuBuilder, WINDOW_SUBMENU_ID},
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, SubmenuBuilder, WINDOW_SUBMENU_ID},
     AppHandle, Manager, Wry,
 };
 
@@ -34,20 +34,35 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .text("exportPdf", "导出 PDF…")
         .item(&action("print", "打印…", "Cmd+P")?)
         .build()?;
-    let edit = SubmenuBuilder::new(app, "编辑")
+    let edit = SubmenuBuilder::with_id(app, "editing", "编辑")
         .item(&action("undo", "撤销", "Cmd+Z")?)
         .item(&action("redo", "重做", "Cmd+Shift+Z")?)
         .separator()
         .cut_with_text("剪切")
         .copy_with_text("复制")
+        .item(&action("copyAsImage", "复制为 PNG 图片", "Cmd+Alt+X")?)
         .paste_with_text("粘贴")
+        .item(&action("duplicate", "创建副本", "Cmd+D")?)
+        .item(&action("group", "组合", "Cmd+G")?)
+        .item(&action("ungroup", "取消组合", "Cmd+Shift+U")?)
         .item(&action("selectAll", "全选", "Cmd+A")?)
         .build()?;
-    let view = SubmenuBuilder::new(app, "显示")
+    let view = SubmenuBuilder::with_id(app, "view", "显示")
         .item(&action("zoomIn", "放大", "Cmd+Equal")?)
         .item(&action("zoomOut", "缩小", "Cmd+Minus")?)
         .item(&action("resetView", "实际大小", "Cmd+0")?)
         .text("fitWindow", "适应窗口")
+        .separator()
+        .item(&CheckMenuItem::with_id(
+            app,
+            "grid",
+            "网格",
+            true,
+            false,
+            Some("Cmd+Shift+G"),
+        )?)
+        .check("guides", "参考线")
+        .text("fontBook", "打开字体册…")
         .separator()
         .fullscreen_with_text("切换全屏")
         .build()?;
@@ -56,6 +71,81 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .maximize_with_text("缩放")
         .build()?;
     Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
+}
+
+#[tauri::command]
+pub fn update_menu(
+    window: tauri::WebviewWindow,
+    enabled: Vec<String>,
+    checked: Vec<String>,
+) -> Result<(), String> {
+    if !window.is_focused().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let menu = window.app_handle().menu().ok_or("Missing menu")?;
+    for (group, ids) in [
+        (
+            "editing",
+            &[
+                "undo",
+                "redo",
+                "duplicate",
+                "group",
+                "ungroup",
+                "copyAsImage",
+            ][..],
+        ),
+        ("view", &["grid", "guides"][..]),
+    ] {
+        let submenu = menu.get(group).ok_or("Missing submenu")?;
+        let submenu = submenu.as_submenu().ok_or("Invalid submenu")?;
+        for &id in ids {
+            let item = submenu.get(id).ok_or("Missing action")?;
+            let active = enabled.iter().any(|key| key == id);
+            if let Some(toggle) = item.as_check_menuitem() {
+                toggle
+                    .set_checked(checked.iter().any(|key| key == id))
+                    .map_err(|e| e.to_string())?;
+                toggle.set_enabled(active).map_err(|e| e.to_string())?;
+            } else if let Some(action) = item.as_menuitem() {
+                action.set_enabled(active).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn copy_png(data: String) -> Result<tauri::ipc::Response, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+    use objc2_foundation::NSData;
+
+    let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("Invalid PNG".into());
+    }
+    // SAFETY: AppKit exports a non-null, immutable NSString constant.
+    let kind = unsafe { NSPasteboardTypePNG };
+    let write = |board: &NSPasteboard| {
+        board.clearContents();
+        board
+            .setData_forType(Some(&NSData::with_bytes(&bytes)), kind)
+            .then_some(())
+            .ok_or("AppKit PNG copy failed")
+    };
+    #[cfg(debug_assertions)]
+    if std::env::var("DRAWIO_SMOKE_TEST").as_deref() == Ok("1") {
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let result = write(&board).and_then(|_| board.dataForType(kind).ok_or("Missing PNG"));
+        // SAFETY: The test retains the data and has finished with this private pasteboard.
+        unsafe {
+            let _: () = objc2::msg_send![&*board, releaseGlobally];
+        }
+        return Ok(tauri::ipc::Response::new(result?.to_vec()));
+    }
+    write(&NSPasteboard::generalPasteboard())?;
+    Ok(tauri::ipc::Response::new(Vec::<u8>::new()))
 }
 
 #[cfg(debug_assertions)]

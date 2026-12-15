@@ -54,7 +54,9 @@ export async function testExports(ui, invoke) {
     check(svg.textContent.includes('中文') && svg.querySelector('mjx-container, [data-mml-node]'), 'SVG math and text')
     await invoke('report', {message:'PASS PNG 300 DPI alpha, SVG math, font '+font})
     ui.insertPage()
-    graph.insertVertex(graph.getDefaultParent(), null, 'Second', 50, 50, 150, 60)
+    const second = graph.insertVertex(graph.getDefaultParent(), null, 'Second', 50, 50, 150, 60)
+    graph.setNoteForCell(second, '中文便签')
+    graph.setSelectionCell(second)
     await ui.actions.get('print').funct()
     if (error) throw error
     const images = document.querySelectorAll('#desktop-print img')
@@ -62,9 +64,18 @@ export async function testExports(ui, invoke) {
     ui.hideDialog()
     await ui.actions.get('exportPdf').funct()
     if (error) throw error
-    const [crop, copy] = document.querySelectorAll('.desktop-preview input[type=checkbox]')
+    const [crop, grid, , , notes, selection, fit, copy] = document.querySelectorAll('.desktop-preview input[type=checkbox]')
     check(!copy.checked, 'PDF must not embed XML by default')
-    const [from, to] = document.querySelectorAll('.desktop-preview input[type=number]')
+    const [from, to, scale, border, across] = document.querySelectorAll('.desktop-preview input[type=number]')
+    fit.checked = true
+    across.value = 2
+    await from.parentElement.oninput()
+    check(document.querySelectorAll('#desktop-print img').length === 4, 'fit across two sheets')
+    fit.checked = false
+    selection.checked = true
+    await from.parentElement.oninput()
+    check(from.disabled && document.querySelectorAll('#desktop-print img').length === 1, 'selection preview')
+    selection.checked = false
     from.value = 2
     crop.checked = true
     await from.parentElement.oninput()
@@ -72,13 +83,19 @@ export async function testExports(ui, invoke) {
     check(cropped?.naturalWidth < 200 && cropped.naturalHeight < 100, 'cropped preview')
     from.value = 1
     to.value = 2
-    crop.checked = false
+    scale.value = 125
+    border.value = 12
+    grid.checked = true
+    notes.checked = true
     await to.parentElement.oninput()
+    const formulaSvg = atob(document.querySelector('#desktop-print img').src.split(',')[1])
+    check(formulaSvg.includes('data-mml-node') && formulaSvg.includes('<path'), 'PDF formula SVG')
     copy.checked = true
     document.querySelector('.desktop-preview .gePrimaryBtn').click()
     const pdf = await output()
     const doc = await PDFLib.PDFDocument.load(await pdf.arrayBuffer())
     check(doc.getPageCount() === 2, 'PDF pagination')
+    check(doc.getPage(1).node.Annots()?.size() > 0, 'missing note annotation')
     const fonts = doc.context.enumerateIndirectObjects().filter(([, obj]) =>
       obj instanceof PDFLib.PDFDict && obj.get(PDFLib.PDFName.of('Type'))?.toString() === '/Font')
     check(fonts.length, 'PDF has no text fonts')
@@ -105,6 +122,14 @@ export async function testExports(ui, invoke) {
       check(cell?.value.includes('中文 (A) $$x^2$$') && cell.style.includes(font), 'editable image readback')
     }
     ui.setFileData(xml)
+    const saved = ui.getFileData(true)
+    const metadata = mxUtils.parseXml(saved).documentElement
+    check(metadata.getAttribute('pdfPercent') === '125' && metadata.getAttribute('pdfBorder') === '12'
+      && metadata.getAttribute('pdfGrid') === 'true' && metadata.getAttribute('notes') === 'true', 'PDF options')
+    const restored = await PDFLib.PDFDocument.load(await ui.desktopPdf({embed:true, xml:saved, restore:true}))
+    check(restored.getPage(1).getWidth() === doc.getPage(1).getWidth() &&
+      restored.getPage(1).node.Annots()?.size() > 0, 'PDF options on save')
+    await invoke('report', {message:'PASS PDF fit, selection, scale, grid, border, notes and resave'})
     const contents = ui.getDiagramTextContent()
     check(contents.includes('中文') && contents.includes('Second'), 'PDF readback')
     await invoke('report', {message:'PASS two-page print preview and editable PDF '+pdf.size})

@@ -29,6 +29,20 @@ export async function testMenu(ui, invoke) {
   if (window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label === 'main') {
     const cell = graph.insertVertex(layer, null, label, 20, 20, 140, 45)
     await select(cell)
+    const bytes = await window.desktopMenu('copyAsImage')
+    check(new Uint8Array(bytes).slice(0, 4).join(',') === '137,80,78,71', 'AppKit PNG')
+    const image = new DataTransfer()
+    image.setData('text/html', '<span>placeholder</span>')
+    image.items.add(new File([bytes], 'clipboard.png', {type: 'image/png'}))
+    check(send('paste', image), 'capture image paste')
+    for (let i=0; i<100 && graph.getChildVertices(layer).length < 2; i++) {
+      await new Promise(resolve=>setTimeout(resolve,25))
+    }
+    const bitmap = graph.getChildVertices(layer).find(c => c !== cell)
+    check(bitmap && graph.getCellStyle(bitmap).image?.startsWith('data:image/png'), 'paste PNG instead of HTML')
+    graph.removeCells([bitmap])
+    graph.setSelectionCell(cell)
+    await invoke('report', {message: 'PASS private AppKit PNG copy and image paste'})
     check(send('copy', data), 'capture copy')
     const text = data.getData('text/plain')
     check(text.includes('mxGraphModel') && text.includes(label), 'diagram XML')

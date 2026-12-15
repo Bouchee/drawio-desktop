@@ -18,8 +18,8 @@
       kind: 'file', name, id,
       async queryPermission() { return 'granted' },
       async isSameEntry(other) { return other.id === id },
-      async getFile() {
-        const {data, modified} = await invoke('read_document', {id})
+      async getFile(library = false) {
+        const {data, modified} = await invoke('read_document', {id,library:library === true})
         return new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name,
           {lastModified: modified, type: /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : /\.pdf$/i.test(name) ? 'application/pdf' : ''})
       },
@@ -31,7 +31,7 @@
               if (editorUi.getCurrentFile()?.fileHandle?.id !== id || !/^\s*<(mxfile|mxGraphModel)\b/.test(value)) {
                 throw new Error('请从 PDF 导出窗口保存图纸')
               }
-              value = await editorUi.desktopPdf({embed:true,xml:value})
+              value = await editorUi.desktopPdf({embed:true,xml:value,restore:true})
             }
             data = (await asUrl(new Blob([value]))).split(',')[1]
           },
@@ -128,10 +128,47 @@
       if (!xml) throw new Error('该 PDF 未包含可编辑的 draw.io 图纸')
       return new LocalFile(ui,xml,desc.name,false,fileHandle,desc,true)
     }
+    const foreign = name => /\.(vsdx|mmd|mermaid)$/i.test(name)
+    const openFileHandle = ui.openFileHandle.bind(ui)
+    ui.openFileHandle = async (data,name,file,temp,source,editable,done,error,cancel) => {
+      if (source?.id != null && /^\s*(?:<\?xml[^>]*>\s*)?<mxlibrary\b/.test(data)) {
+        ui.spinner.stop()
+        try {
+          await ui.openDesktopLibrary(source,data)
+          cancel?.()
+        } catch (e) {
+          if (error) error(e)
+          else ui.handleError({message:String(e?.message || e)})
+        }
+        return
+      }
+      if (!foreign(name)) return openFileHandle(data,name,file,temp,source,editable,done,error,cancel)
+      try {
+        let xml
+        if (EditorUi.isVisioFilename(name)) {
+          xml = await new Promise((resolve,reject) => ui.importVisio(file,resolve,reject,name))
+        } else {
+          const text = await file.text()
+          const model = await new Promise((resolve,reject) => ui.parseMermaidDiagram(text,null,resolve,reject))
+          xml = ui.createMermaidPageXml(model)
+        }
+        if (!xml || !Editor.extractGraphModel(mxUtils.parseXml(xml).documentElement,true)) throw Error('无法导入 ' + name)
+        ui.spinner.stop()
+        // Converted XML must never autosave over a source file.
+        ui.openLocalFile(xml,name.replace(/\.[^.]+$/,'.drawio'),true,null,null,null,done,cancel)
+      } catch (e) {
+        ui.spinner.stop()
+        if (error) error(e)
+        else ui.handleError({message:String(e?.message || e)})
+      } finally {
+        if (source?.id != null) await invoke('release_document',{id:source.id}).catch(report)
+      }
+    }
     window.desktopOpen = async entry => {
       const source = handle(entry)
-      if (!pdfName(entry.name)) return ui.loadFileSystemEntry(source)
+      if (!pdfName(entry.name) && !foreign(entry.name)) return ui.loadFileSystemEntry(source)
       try {
+        if (foreign(entry.name)) return ui.openFileHandle(null,entry.name,await source.getFile(),true,source)
         const file = await window.readDesktopFile(source)
         ui.fileLoaded(file)
         ui.setMode(App.MODE_DEVICE)
@@ -192,6 +229,7 @@
     window.installExports(ui)
     window.installMenu(ui)
     window.installSync(ui,handle)
+    window.installLibraries(ui,handle)
     invoke('ready').then(([entry, draft]) => {
       if (entry) window.desktopOpen(entry)
       if (draft) {

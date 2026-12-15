@@ -1,0 +1,105 @@
+use crate::cli::Args;
+use objc2_app_kit::NSWindow;
+use objc2_foundation::NSString;
+use std::process::Command;
+use tauri::{Manager, Url, WebviewWindow, WebviewWindowBuilder};
+
+pub struct Launch {
+    zoom: Option<f64>,
+    transform: String,
+    inputs: usize,
+}
+
+impl Launch {
+    pub fn from_args(args: &Args) -> Self {
+        Self {
+            zoom: args.zoom,
+            transform:
+                serde_json::json!({"normalize":args.options.normalize,"layout":args.options.layout})
+                    .to_string(),
+            inputs: args.inputs.iter().filter(|p| p.is_file()).count(),
+        }
+    }
+}
+
+pub fn build(
+    app: &tauri::AppHandle,
+    config: &tauri::utils::config::WindowConfig,
+    n: usize,
+) -> tauri::Result<()> {
+    let launch = app.state::<Launch>();
+    let mut builder = WebviewWindowBuilder::from_config(app, config)?
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    if n < launch.inputs {
+        builder =
+            builder.initialization_script(format!("window.launchTransform={};", launch.transform));
+    }
+    let window = builder.build()?;
+    if let Some(zoom) = launch.zoom {
+        if let Err(err) = window.set_zoom(zoom) {
+            eprintln!("Interface zoom: {err}");
+        }
+    }
+    let editor = window.clone();
+    window.run_on_main_thread(move || {
+        if let Ok(ptr) = editor.ns_window() {
+            // AppKit owns the frame and adjusts it for changes in screen geometry.
+            let native = unsafe { &*ptr.cast::<NSWindow>() };
+            let name = NSString::from_str(&format!("DrawioEditor-{n}"));
+            native.setFrameAutosaveName(&name);
+        }
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn font_book() -> Result<(), String> {
+    Command::new("/usr/bin/open")
+        .args(["-b", "com.apple.FontBook"])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn allowed(url: &Url) -> bool {
+    matches!(url.scheme(), "https" | "http" | "mailto")
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+#[tauri::command]
+pub async fn open_external(window: WebviewWindow, url: Url) -> Result<(), String> {
+    if !allowed(&url) {
+        return Err("不支持此链接类型".into());
+    }
+    let choice = rfd::AsyncMessageDialog::new()
+        .set_parent(&window)
+        .set_title("使用默认应用打开外部链接？")
+        .set_description(url.as_str())
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show()
+        .await;
+    if choice == rfd::MessageDialogResult::Ok {
+        Command::new("/usr/bin/open")
+            .arg(url.as_str())
+            .status()
+            .map_err(|e| e.to_string())?
+            .success()
+            .then_some(())
+            .ok_or("无法打开链接")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn link_policy() {
+    for (value, ok) in [
+        ("https://example.org", true),
+        ("mailto:test@example.org", true),
+        ("https://user@host", false),
+        ("file:///tmp/example", false),
+        ("javascript:alert(1)", false),
+    ] {
+        assert_eq!(allowed(&Url::parse(value).unwrap()), ok);
+    }
+}

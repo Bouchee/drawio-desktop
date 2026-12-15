@@ -21,6 +21,12 @@ pub struct Args {
     /// Convert files and directories without opening the editor
     #[arg(short = 'x', long, requires = "inputs")]
     pub export: bool,
+    /// Open a blank document when no input is given
+    #[arg(short = 'c', long, conflicts_with = "export")]
+    pub create: bool,
+    /// Desktop interface scale (0.5 to 3)
+    #[arg(short='z', long, value_parser=parse_zoom, conflicts_with="export")]
+    pub zoom: Option<f64>,
     #[arg(short = 'r', long)]
     recursive: bool,
     /// Skip existing output files
@@ -33,12 +39,12 @@ pub struct Args {
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=86400))]
     timeout: u64,
     #[command(flatten)]
-    options: Options,
+    pub options: Options,
     pub inputs: Vec<PathBuf>,
 }
 #[derive(clap::Args, Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct Options {
+pub struct Options {
     #[arg(short,long,default_value="pdf",value_parser=["pdf","png","jpg","jpeg","svg","xml","html","json"])]
     format: String,
     #[arg(short='a',long,conflicts_with_all=["from","range"])]
@@ -54,6 +60,15 @@ struct Options {
     /// Comma-separated zero-based layer indices
     #[arg(short, long)]
     layers: Option<String>,
+    /// Align exports from separate layers
+    #[arg(long)]
+    all_layers_bounds: bool,
+    /// Repair the graph before rendering
+    #[arg(long)]
+    pub normalize: bool,
+    /// Layout preset or JSON layout sequence
+    #[arg(long)]
+    pub layout: Option<String>,
     #[arg(short, long)]
     scale: Option<f64>,
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
@@ -84,10 +99,16 @@ struct Options {
     uncompressed: bool,
     #[arg(long,default_value="diagram",value_parser=["page","diagram"])]
     size: String,
-    #[arg(long,default_value="auto",value_parser=["auto","light","dark"])]
+    #[arg(long,visible_alias="svg-theme",default_value="auto",value_parser=["auto","light","dark"])]
     theme: String,
     #[arg(long,default_value_t=false,action=clap::ArgAction::Set)]
     mermaid_image: bool,
+}
+fn parse_zoom(raw: &str) -> Result<f64, String> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|v| (0.5..=3.).contains(v))
+        .ok_or_else(|| "Expected a zoom factor between 0.5 and 3".into())
 }
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)

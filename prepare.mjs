@@ -13,7 +13,7 @@ const excluded = new Set([
 ])
 rmSync(out,{recursive:true,force:true})
 cpSync(source,out,{recursive:true,filter:p=>!excluded.has(relative(source,p))})
-const scripts = ['menu.js','export.js','cli.js','sync.js','desktop.js']
+const scripts = ['menu.js','export.js','cli.js','mac.js','sync.js','library.js','desktop.js']
 for (const name of scripts) cpSync('src/'+name, out+'/'+name)
 const pdf = 'node_modules/@cantoo/pdf-lib'
 cpSync(pdf+'/dist/pdf-lib.min.js',out+'/pdf-lib.min.js')
@@ -30,7 +30,8 @@ const bootstrap = out+'/js/bootstrap.js'
 replace(bootstrap,/App\.main\(\);/,'App.main(window.desktopReady);')
 replace(bootstrap,/var mxIsElectron = [^;]+;/,`var mxIsElectron = false;
 urlParams['dev'] = '0';
-urlParams['pwa'] = '0';`)
+urlParams['pwa'] = '0';
+urlParams['isGoogleFontsEnabled'] = '0';`)
 // Keep the localhost startup order without references to the omitted Electron and dev scripts.
 replace(bootstrap,/\/\/ Changes paths for local development environment[\s\S]*?(?=\/\/ Adds basic error handling)/,`
 mxscript('js/PreConfig.js', function() {

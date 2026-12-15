@@ -35,7 +35,7 @@ window.installExports = ui => {
     }
     const pdf = await PDFLib.PDFDocument.create()
     if (xml) pdf.setSubject(encodeURIComponent(xml).replaceAll('(', '%28').replaceAll(')', '%29'))
-    for (const {svg, width, height, transparent, factor} of sheets) {
+    for (const {svg, width, height, transparent, factor, notes} of sheets) {
       const bytes = await invoke('capture_pdf', {svg, width, height, transparent})
       const source = await PDFLib.PDFDocument.load(bytes)
       restoreSearchText(source, svg)
@@ -43,6 +43,15 @@ window.installExports = ui => {
       // Draw.io uses 100 drawing units per inch. PDF uses 72 points.
       page.scale(factor * 0.72, factor * 0.72)
       pdf.addPage(page)
+      for (const note of notes) {
+        const x = note.x * page.getWidth()
+        const y = (1 - note.y) * page.getHeight()
+        const annot = pdf.context.obj({
+          Type:'Annot', Subtype:'Text', P:page.ref, Rect:[x, y, x + 12, y + 12],
+          Contents:PDFLib.PDFHexString.fromText(note.text)
+        })
+        page.node.addAnnot(pdf.context.register(annot))
+      }
     }
     // Draw.io reads the encoded subject from a PDF 1.7 object stream.
     return pdf.save({useObjectStreams: true})
@@ -51,38 +60,78 @@ window.installExports = ui => {
   async function render(graph, title, options) {
     const {crop, scale = 1, border = 0, transparent = false, theme = 'light'} = options
     if (graph.hasPendingOutlines()) await new Promise(resolve => graph.waitForOutlines(resolve, 10000))
+    await document.fonts.ready
+    const fit = !!options.across
+    const tight = crop || fit
     const background = transparent ? null : graph.background && graph.background !== 'none'
       ? graph.background : theme === 'dark' ? '#121212' : '#ffffff'
-    const root = graph.getSvg(background, 1, crop ? border : 0, false, null, true,
-      null, null, null, graph.shadowVisible, null, theme, crop ? 'diagram' : 'page')
+    const root = graph.getSvg(background, 1, tight ? border : 0, false, null, true,
+      null, null, null, graph.shadowVisible, null, theme, tight ? 'diagram' : 'page', null, false, false, options.grid)
+    ui.editor.addFontCss(root)
     if (graph.mathEnabled) ui.editor.addMathCss(root)
     await new Promise(resolve => ui.editor.convertImages(root, resolve))
-    const width = crop ? parseInt(root.getAttribute('width')) : Math.round(graph.pageFormat.width * graph.pageScale)
-    const height = crop ? parseInt(root.getAttribute('height')) : Math.round(graph.pageFormat.height * graph.pageScale)
+    const drawingWidth = parseInt(root.getAttribute('width'))
+    const drawingHeight = parseInt(root.getAttribute('height'))
+    const width = crop ? drawingWidth : Math.round(graph.pageFormat.width * graph.pageScale)
+    const height = crop ? drawingHeight : Math.round(graph.pageFormat.height * graph.pageScale)
     const bounds = graph.view.getBackgroundPageBounds()
-    const cols = crop ? 1 : Math.round(bounds.width / graph.view.scale / width)
-    const rows = crop ? 1 : Math.round(bounds.height / graph.view.scale / height)
+    const cols = fit ? options.across : crop ? 1 : Math.round(bounds.width / graph.view.scale / width)
+    const rows = fit ? options.down : crop ? 1 : Math.round(bounds.height / graph.view.scale / height)
+    const units = fit ? Math.max(drawingWidth / (width * cols), drawingHeight / (height * rows)) : 1
+    const tileWidth = width * units
+    const tileHeight = height * units
     const factor = options.width || options.height
       ? Math.min(options.width ? options.width / width : Infinity, options.height ? options.height / height : Infinity)
       : scale
     if (!Number.isFinite(factor) || factor <= 0 || !(width > 0 && height > 0) ||
         cols < 1 || rows < 1 || cols * rows > 500) throw new Error(mxResources.get('drawingTooLarge'))
+    const notes = []
+    if (options.notes) {
+      graph.view.states.visit((id, state) => {
+        const text = graph.convertValueToNote(state.cell)
+        if (text) notes.push({text,
+          x:state.x / graph.view.scale - graph.view.translate.x + root.diagramOrigin.x,
+          y:(state.y + state.height) / graph.view.scale - graph.view.translate.y + root.diagramOrigin.y})
+      })
+    }
     const sheets = []
     root.setAttribute('width', width)
     root.setAttribute('height', height)
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
-        root.setAttribute('viewBox', [x * width, y * height, width, height].join(' '))
-        sheets.push({title, svg:mxUtils.getXml(root), width, height, factor, transparent})
+        root.setAttribute('viewBox', [x * tileWidth, y * tileHeight, tileWidth, tileHeight].join(' '))
+        const pageNotes = notes.map(n => ({text:n.text, x:n.x / tileWidth - x, y:n.y / tileHeight - y}))
+          .filter(n => n.x >= 0 && n.x < 1 && n.y > 0 && n.y <= 1)
+        sheets.push({title, svg:mxUtils.getXml(root), width, height, factor, transparent, notes:pageNotes})
       }
     }
     return sheets
+  }
+
+  // Persist only rendering settings. Never restore page ranges or input XML from metadata.
+  function settings(node) {
+    const number = (key, fallback, min, max) => {
+      const value = Number(node?.getAttribute(key))
+      return Number.isInteger(value) && value >= min && value <= max ? value : fallback
+    }
+    const across = number('pdfAcross', 0, 1, 20)
+    return {
+      crop:!across && node?.getAttribute('pdfCrop') === 'true',
+      scale:number('pdfPercent', 100, 1, 1000) / 100,
+      border:number('pdfBorder', 0, 0, 1000),
+      transparent:node?.getAttribute('pdfTransparent') === 'true',
+      grid:node?.getAttribute('pdfGrid') === 'true',
+      notes:node?.getAttribute('notes') === 'true',
+      theme:node?.getAttribute('pdfTheme') === 'dark' ? 'dark' : 'light',
+      across, down:across ? number('pdfDown', 1, 1, 20) : 0
+    }
   }
 
   // Freeze XML before asynchronous rendering so editing during autosave can't mix revisions.
   async function prepare(options) {
     let xml = options.xml || ui.getFileData(true)
     const node = mxUtils.parseXml(xml).documentElement
+    if (options.restore) options = {...options, ...settings(node)}
     const tabs = ui.getPagesForNode(node)
     const {from = 1, to = tabs.length} = options
     if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to || to > tabs.length) {
@@ -93,15 +142,30 @@ window.installExports = ui => {
         if (index < from - 1 || index >= to) tab.node.remove()
       })
       node.removeAttribute('pages')
+    }
+    if (options.embed || options.preview) {
+      const attributes = {
+        pdfCrop:options.crop, pdfPercent:Math.round((options.scale ?? 1) * 100),
+        pdfBorder:options.border, pdfTransparent:options.transparent, pdfGrid:options.grid,
+        notes:options.notes, pdfTheme:options.theme, pdfAcross:options.across, pdfDown:options.down
+      }
+      for (const [key, value] of Object.entries(attributes)) {
+        if (value) node.setAttribute(key, value)
+        else node.removeAttribute(key)
+      }
       xml = mxUtils.getXml(node)
     }
     const sheets = []
     for (let i = from - 1; i < to; i++) {
       const tab = tabs[i]
       ui.updatePageRoot(tab)
-      if (tab.viewState?.mathEnabled) await new Promise(resolve => Editor.loadMath(resolve))
+      if (tab.viewState?.mathEnabled) {
+        await new Promise(resolve => Editor.loadMath(resolve))
+        if (!window.DrawioMathJax?.typeset) throw new Error('公式渲染组件未能加载，请重试')
+      }
       const graph = ui.createPageGraph(tab, i)
       try {
+        if (options.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
         sheets.push(...await render(graph, tab.getName(), options))
       } finally {
         graph.container.remove()
@@ -118,6 +182,13 @@ window.installExports = ui => {
   async function preview(pdf) {
     ui.editor.graph.stopEditing(false)
     const xml = ui.getFileData(true)
+    const defaults = settings(ui.fileNode)
+    let selected
+    if (!ui.editor.graph.isSelectionEmpty()) {
+      const node = ui.getXmlFileData(false, true)
+      selected = node.nodeName === 'mxGraphModel'
+        ? '<mxfile><diagram>' + mxUtils.getXml(node) + '</diagram></mxfile>' : mxUtils.getXml(node)
+    }
     const name = ui.getBaseFilename(true)
     const panel = document.createElement('div')
     panel.className = 'desktop-preview'
@@ -150,28 +221,55 @@ window.installExports = ui => {
     const controls = document.createElement('div')
     controls.style.marginBottom = '12px'
     const count = ui.pages?.length || 1
-    function pageNumber(value, title) {
+    function pageNumber(value, title, min = 1, max = count) {
       const field = document.createElement('input')
       field.type = 'number'
       field.required = true
-      field.min = 1
-      field.max = count
+      field.min = min
+      field.max = max
       field.value = value
       field.setAttribute('aria-label', title)
       return field
     }
     const from = pageNumber(1, mxResources.get('pages'))
     const to = pageNumber(count, mxResources.get('to'))
-    const crop = document.createElement('input')
-    crop.type = 'checkbox'
-    const cropLabel = document.createElement('label')
-    cropLabel.append(crop, mxResources.get('crop'))
-    controls.append(mxResources.get('pages'), from, '–', to, cropLabel)
+    controls.append(mxResources.get('pages'), from, '–', to)
+    function checkbox(text, checked) {
+      const field = document.createElement('input')
+      field.type = 'checkbox'
+      field.checked = checked
+      const label = document.createElement('label')
+      label.append(field, text)
+      controls.append(label)
+      return field
+    }
+    const crop = checkbox('裁剪', defaults.crop)
+    const grid = checkbox('网格', defaults.grid)
+    const transparent = checkbox('透明背景', defaults.transparent)
+    const dark = checkbox('深色', defaults.theme === 'dark')
+    const notes = pdf && checkbox('便签', defaults.notes)
+    const selection = selected && checkbox('仅选中对象', false)
+    controls.append(document.createElement('br'))
+    const scale = pageNumber(Math.round(defaults.scale * 100), '缩放比例', 1, 1000)
+    const border = pageNumber(defaults.border, '边距', 0, 1000)
+    if (pdf) controls.append('缩放', scale, '% ')
+    controls.append('边距', border)
+    const fit = checkbox('适配纸张', !!defaults.across)
+    const across = pageNumber(defaults.across || 1, '横向张数', 1, 20)
+    const down = pageNumber(defaults.down || 1, '纵向张数', 1, 20)
+    controls.append(across, '×', down)
+    const fields = [...controls.querySelectorAll('input'), copy]
+    function enableFields() {
+      for (const field of fields) field.disabled = false
+      across.disabled = down.disabled = !fit.checked
+      border.disabled = !crop.checked && !fit.checked
+      from.disabled = to.disabled = !!selection?.checked
+    }
     let output, revision = 0
     const submit = mxUtils.button(pdf ? mxResources.get('export') + ' PDF' : mxResources.get('print'), async () => {
       if (submit.disabled || !output) return
       submit.disabled = true
-      for (const field of [from, to, crop, copy]) field.disabled = true
+      for (const field of fields) field.disabled = true
       try {
         if (pdf) {
           const bytes = await encodePdf(output.sheets, copy.checked ? output.xml : null)
@@ -184,24 +282,34 @@ window.installExports = ui => {
       } catch (e) { fail(e) }
       finally {
         submit.disabled = false
-        for (const field of [from, to, crop, copy]) field.disabled = false
+        enableFields()
       }
     })
     submit.className = 'geBtn gePrimaryBtn'
     if (pdf) buttons.append(label)
     buttons.append(cancel, submit)
     panel.append(css, controls, pages, buttons)
-    ui.showDialog(panel, Math.min(680, innerWidth - 80), Math.round(innerHeight * 0.5) + 116,
+    ui.showDialog(panel, Math.min(680, innerWidth - 80), Math.round(innerHeight * 0.5) + 166,
       true, true, () => print.remove())
     document.body.append(print)
-    async function refresh() {
+    async function refresh(event) {
+      if (event?.target === fit && fit.checked) crop.checked = false
+      if (event?.target === crop && crop.checked) fit.checked = false
+      enableFields()
       const current = ++revision
       submit.disabled = true
       output = null
       pages.textContent = mxResources.get('exporting')
       print.replaceChildren()
       try {
-        const result = await prepare({xml, from:from.valueAsNumber, to:to.valueAsNumber, crop:crop.checked})
+        if (fields.some(field => !field.checkValidity())) throw new Error('请检查页码、缩放、边距和张数')
+        const only = selection?.checked
+        const result = await prepare({
+          preview:pdf, xml:only ? selected : xml, from:only ? 1 : from.valueAsNumber, to:only ? 1 : to.valueAsNumber,
+          crop:crop.checked, scale:pdf ? scale.valueAsNumber / 100 : 1, border:border.disabled ? 0 : border.valueAsNumber,
+          transparent:transparent.checked, grid:grid.checked, notes:notes?.checked, theme:dark.checked ? 'dark' : 'light',
+          across:fit.checked ? across.valueAsNumber : 0, down:fit.checked ? down.valueAsNumber : 0
+        })
         if (current !== revision || !panel.isConnected) return
         pages.textContent = ''
         const images = result.sheets.map(({svg, title}, index) => {
