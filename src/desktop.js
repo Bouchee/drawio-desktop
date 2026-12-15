@@ -66,20 +66,20 @@
     handle(await invoke('pick',{name:suggestedName || 'Diagram.drawio'}))
   window.desktopReady = ui => {
     if (window.desktopCli) {
+      let jobId = window.cliJobId
       const run = async () => {
         if (!window.cliSvg) window.installExports(ui)
-        let again
         do {
           const profile = window.cliProfile
           if (profile) profile.ready = Date.now()
-          const result = await window.renderCli(ui, await invoke('cli_job'))
+          const result = await window.renderCli(ui, await invoke('cli_job',{jobId}))
           const data = typeof result === 'string' ? result : (await asUrl(new Blob([result]))).split(',')[1]
           if (profile) profile.encoded = Date.now()
-          again = await invoke('cli_done',{data,profile})
-          if (again && profile) window.cliProfile = {reused:true}
-        } while (again)
+          jobId = await invoke('cli_done',{jobId,data,profile})
+          if (jobId != null && profile) window.cliProfile = {reused:true}
+        } while (jobId != null)
       }
-      run().catch(e=>invoke('cli_done',{error:String(e?.message || e)}))
+      run().catch(e=>invoke('cli_done',{jobId,error:String(e?.message || e)}))
       return
     }
     editorUi = ui

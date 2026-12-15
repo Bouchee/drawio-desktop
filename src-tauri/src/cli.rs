@@ -319,9 +319,13 @@ impl Batch {
 }
 type Work = Mutex<Batch>;
 #[tauri::command]
-fn cli_job(window: WebviewWindow, state: tauri::State<Work>) -> Result<serde_json::Value, String> {
+fn cli_job(
+    window: WebviewWindow,
+    job_id: usize,
+    state: tauri::State<Work>,
+) -> Result<serde_json::Value, String> {
     let batch = state.lock().unwrap();
-    if window.label() != format!("cli-{}", batch.window_index) {
+    if !batch.current(window.label(), job_id) {
         return Err("Expired job".into());
     }
     mark("job");
@@ -367,10 +371,11 @@ fn write(job: &Job, data: String, check: bool) -> io::Result<()> {
 #[tauri::command]
 async fn cli_done(
     window: WebviewWindow,
+    job_id: usize,
     data: Option<String>,
     error: Option<String>,
     profile: Option<serde_json::Value>,
-) -> bool {
+) -> Option<usize> {
     if let Some(p) = profile {
         if std::env::var_os("DRAWIO_PROFILE").is_some() {
             eprintln!("SVG_TIMING {p}");
@@ -379,52 +384,75 @@ async fn cli_done(
     finish(
         window.app_handle(),
         window.label(),
-        None,
+        job_id,
         data.ok_or_else(|| error.unwrap_or_else(|| "No output".into())),
     )
 }
+#[derive(Debug, PartialEq)]
+enum Advance {
+    Ignore,
+    Reuse(usize),
+    Restart,
+}
+
+impl Batch {
+    fn current(&self, label: &str, id: usize) -> bool {
+        id == self.index && label == format!("cli-{}", self.window_index) && !self.queue.is_empty()
+    }
+
+    fn complete(&mut self, label: &str, id: usize, result: Result<String, String>) -> Advance {
+        // Both delayed IPC and timers can outlive a job in a reused window.
+        if !self.current(label, id) {
+            return Advance::Ignore;
+        }
+        let job = self.queue.pop_front().unwrap();
+        self.index += 1;
+        let reuse =
+            match result.and_then(|s| write(&job, s, self.args.check).map_err(|e| e.to_string())) {
+                Ok(()) => {
+                    println!("{} -> {}", job.input.display(), job.output.display());
+                    self.args.options.format == "svg"
+                        && job.native_diagram()
+                        && self.queue.front().is_some_and(Job::native_diagram)
+                }
+                Err(e) => {
+                    eprintln!("{}: {e}", job.input.display());
+                    self.failed = true;
+                    false
+                }
+            };
+        mark("written");
+        if reuse {
+            Advance::Reuse(self.index)
+        } else {
+            self.window_index = self.index;
+            Advance::Restart
+        }
+    }
+}
+
 fn finish(
     app: &tauri::AppHandle,
     label: &str,
-    timer: Option<usize>,
+    job_id: usize,
     result: Result<String, String>,
-) -> bool {
+) -> Option<usize> {
     let state = app.state::<Work>();
     let mut batch = state.lock().unwrap();
-    // A timer from an earlier job may fire while its window is processing another file.
-    if label != format!("cli-{}", batch.window_index) || timer.is_some_and(|i| i != batch.index) {
-        return false;
+    match batch.complete(label, job_id, result) {
+        Advance::Ignore => return None,
+        Advance::Reuse(next) => {
+            arm_timeout(app, label, next, batch.args.timeout);
+            return Some(next);
+        }
+        Advance::Restart => {}
     }
-    let Some(job) = batch.queue.pop_front() else {
-        return false;
-    };
-    batch.index += 1;
-    let reuse =
-        match result.and_then(|s| write(&job, s, batch.args.check).map_err(|e| e.to_string())) {
-            Ok(()) => {
-                println!("{} -> {}", job.input.display(), job.output.display());
-                batch.args.options.format == "svg"
-                    && job.native_diagram()
-                    && batch.queue.front().is_some_and(Job::native_diagram)
-            }
-            Err(e) => {
-                eprintln!("{}: {e}", job.input.display());
-                batch.failed = true;
-                false
-            }
-        };
-    mark("written");
-    if reuse {
-        arm_timeout(app, label, batch.index, batch.args.timeout);
-        return true;
-    }
-    batch.window_index = batch.index;
     drop(batch);
     start(app);
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.destroy();
     }
-    false
+    None
 }
 fn start(app: &tauri::AppHandle) {
     let state = app.state::<Work>();
@@ -450,7 +478,7 @@ fn start(app: &tauri::AppHandle) {
     } else {
         "window.desktopCli=true"
     };
-    let init = format!("{init};window.cliSvg={svg}");
+    let init = format!("{init};window.cliSvg={svg};window.cliJobId={index}");
     let built = tauri::WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| b.initialization_script(init).build());
     mark("built");
@@ -467,7 +495,7 @@ fn arm_timeout(app: &tauri::AppHandle, label: &str, index: usize, timeout: u64) 
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(timeout)).await;
-            finish(&app, &label, Some(index), Err("Export timed out".into()));
+            finish(&app, &label, index, Err("Export timed out".into()));
         });
     }
 }
@@ -500,6 +528,62 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn callbacks_cannot_complete_another_job_in_a_reused_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input");
+        fs::create_dir(&input).unwrap();
+        for name in ["a.drawio", "b.drawio", "c.drawio"] {
+            fs::write(input.join(name), name).unwrap();
+        }
+        let output = dir.path().join("out");
+        let args = Args::try_parse_from([
+            "app",
+            "-x",
+            "-f",
+            "svg",
+            "-o",
+            output.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ])
+        .unwrap();
+        let mut batch = Batch::plan(args).unwrap();
+        assert_eq!(
+            batch.complete("cli-0", 0, Ok("first".into())),
+            Advance::Reuse(1)
+        );
+        assert_eq!(
+            batch.complete("cli-0", 0, Ok("duplicate".into())),
+            Advance::Ignore
+        );
+        assert_eq!(
+            batch.complete("cli-0", 0, Err("late timeout".into())),
+            Advance::Ignore
+        );
+        assert!(!batch.failed);
+        assert_eq!(batch.queue.len(), 2);
+        assert_eq!(
+            batch.complete("cli-0", 1, Err("timeout".into())),
+            Advance::Restart
+        );
+        assert!(batch.failed);
+        assert_eq!(
+            batch.complete("cli-0", 2, Ok("old window".into())),
+            Advance::Ignore
+        );
+        assert_eq!(
+            batch.complete("cli-2", 2, Ok("third".into())),
+            Advance::Restart
+        );
+        assert_eq!(
+            batch.complete("cli-3", 3, Ok("after exit".into())),
+            Advance::Ignore
+        );
+        assert_eq!(fs::read(output.join("a.svg")).unwrap(), b"first");
+        assert!(!output.join("b.svg").exists());
+        assert_eq!(fs::read(output.join("c.svg")).unwrap(), b"third");
+    }
+
     #[test]
     fn recursive_plan_skips_hidden_files_and_refuses_redirected_subfolders() {
         let d = tempfile::tempdir().unwrap();
