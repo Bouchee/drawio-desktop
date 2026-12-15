@@ -101,8 +101,26 @@ pub struct Options {
     size: String,
     #[arg(long,visible_alias="svg-theme",default_value="auto",value_parser=["auto","light","dark"])]
     theme: String,
+    #[arg(long,default_value="auto",value_parser=["auto","light","dark"])]
+    html_theme: String,
+    #[arg(long,default_value="auto",value_parser=["auto","blank","self"])]
+    html_link_target: String,
+    #[arg(long)]
+    html_link_color: Option<String>,
+    #[arg(long)]
+    html_edit_link: Option<String>,
+    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    html_zoom: bool,
+    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    html_layers: bool,
+    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    html_tags: bool,
+    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    html_lightbox: bool,
+    #[arg(long,default_value_t=true,action=clap::ArgAction::Set)]
+    html_fit: bool,
     #[arg(long,default_value_t=false,action=clap::ArgAction::Set)]
-    mermaid_image: bool,
+    pub mermaid_image: bool,
 }
 pub fn mark(stage: &str) {
     if std::env::var_os("DRAWIO_PROFILE").is_some() {

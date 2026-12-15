@@ -78,7 +78,7 @@ impl Files {
         self.docs.insert(
             id,
             Document {
-                path,
+                path: path.clone(),
                 modified: modified(&stamp),
                 stamp,
                 baseline,
@@ -86,7 +86,7 @@ impl Files {
                 listed: false,
             },
         );
-        Ok(Entry { id, name })
+        Ok(Entry { id, name, path })
     }
 
     pub(crate) fn document(&mut self, id: usize) -> Result<&mut Document, String> {
@@ -126,7 +126,7 @@ impl Files {
         }
         fresh.backup = backup;
         fresh.listed = true;
-        Ok(Entry { id: entry.id, name })
+        Ok(Entry { name, ..entry })
     }
 }
 
@@ -150,7 +150,7 @@ impl Document {
         Ok(false)
     }
 
-    pub(crate) fn save(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn save(&mut self, bytes: &[u8], keep_backup: bool) -> io::Result<()> {
         if self.backup {
             return Err(io::Error::other("Backup is read-only"));
         }
@@ -164,18 +164,20 @@ impl Document {
             ));
         }
         if let Some(contents) = contents {
-            let backup = self.backup_path();
-            stamp(&backup)?;
-            let mut previous = tempfile::NamedTempFile::new_in(dir)?;
-            previous.write_all(&contents)?;
-            previous.as_file().sync_all()?;
             tmp.as_file()
                 .set_permissions(fs::metadata(&self.path)?.permissions())?;
             tmp.as_file().sync_all()?;
-            if stamp(&self.path)? != version {
-                return Err(io::Error::other("File changed during backup. Use Save As."));
+            if keep_backup {
+                let backup = self.backup_path();
+                stamp(&backup)?;
+                let mut previous = tempfile::NamedTempFile::new_in(dir)?;
+                previous.write_all(&contents)?;
+                previous.as_file().sync_all()?;
+                if stamp(&self.path)? != version {
+                    return Err(io::Error::other("File changed during backup. Use Save As."));
+                }
+                previous.persist(backup)?;
             }
-            previous.persist(backup)?;
             if stamp(&self.path)? != version {
                 return Err(io::Error::other(
                     "File changed before replacement. Use Save As.",
@@ -280,6 +282,7 @@ pub(crate) fn write_document(
     id: usize,
     data: Option<String>,
     text: Option<String>,
+    backup: Option<bool>,
     window: WebviewWindow,
     store: State<Store>,
 ) -> Result<u64, String> {
@@ -290,7 +293,8 @@ pub(crate) fn write_document(
     };
     let mut map = store.lock().unwrap();
     let doc = editor(&mut map, &window)?.document(id)?;
-    doc.save(&bytes).map_err(|e| e.to_string())?;
+    doc.save(&bytes, backup.unwrap_or(true))
+        .map_err(|e| e.to_string())?;
     Ok(doc.modified)
 }
 #[tauri::command]
@@ -376,12 +380,12 @@ mod tests {
         assert_eq!(doc.modified, stamp);
         replace(b"AAA")?;
         assert!(!doc.changed()?);
-        doc.save(b"BBB")?;
+        doc.save(b"BBB", true)?;
         let backup = doc.backup_path();
         assert_eq!(fs::read(&backup)?, b"AAA");
         replace(b"CCC")?;
         assert!(doc.changed()?);
-        assert!(doc.save(b"DDD").is_err());
+        assert!(doc.save(b"DDD", true).is_err());
         assert_eq!(fs::read(&path)?, b"CCC");
         assert_eq!(fs::read(backup)?, b"AAA");
         let fresh = files.reopen(id, false).unwrap();
@@ -396,7 +400,11 @@ mod tests {
         );
         replace(b"DDD")?;
         assert!(files.document(fresh.id).unwrap().changed()?);
-        assert!(files.document(fresh.id).unwrap().save(b"EEE").is_err());
+        assert!(files
+            .document(fresh.id)
+            .unwrap()
+            .save(b"EEE", true)
+            .is_err());
         let previous = files.reopen(id, true).unwrap();
         assert_eq!(previous.name, "云端.drawio");
         assert_eq!(
@@ -408,11 +416,15 @@ mod tests {
                 .unwrap(),
             b"AAA"
         );
-        assert!(files.document(previous.id).unwrap().save(b"BBB").is_err());
+        assert!(files
+            .document(previous.id)
+            .unwrap()
+            .save(b"BBB", true)
+            .is_err());
         assert!(files.reopen(previous.id, false).is_err());
         fs::remove_file(&path)?;
         assert!(files.document(id).unwrap().changed()?);
-        assert!(files.document(id).unwrap().save(b"BBB").is_err());
+        assert!(files.document(id).unwrap().save(b"BBB", true).is_err());
         assert!(files.reopen(id, false).is_err());
         Ok(())
     }

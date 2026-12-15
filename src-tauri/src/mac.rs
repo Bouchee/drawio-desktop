@@ -15,7 +15,7 @@ impl Launch {
         Self {
             zoom: args.zoom,
             transform:
-                serde_json::json!({"normalize":args.options.normalize,"layout":args.options.layout})
+                serde_json::json!({"normalize":args.options.normalize,"layout":args.options.layout,"mermaidImage":args.options.mermaid_image})
                     .to_string(),
             inputs: args.inputs.iter().filter(|p| p.is_file()).count(),
         }
@@ -37,6 +37,9 @@ pub fn build(
     if n < launch.inputs {
         builder =
             builder.initialization_script(format!("window.launchTransform={};", launch.transform));
+    }
+    if let Some(zoom) = launch.zoom {
+        builder = builder.initialization_script(format!("window.initialInterfaceZoom={zoom};"));
     }
     let window = builder.build()?;
     if let Some(zoom) = launch.zoom {
@@ -108,4 +111,102 @@ fn link_policy() {
     ] {
         assert_eq!(allowed(&Url::parse(value).unwrap()), ok);
     }
+}
+
+#[tauri::command]
+pub fn interface_zoom(window: WebviewWindow, scale: f64) -> Result<(), String> {
+    if !(0.25..=5.0).contains(&scale) {
+        return Err("Invalid interface zoom".into());
+    }
+    window.set_zoom(scale).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn developer_tools(window: WebviewWindow) {
+    window.open_devtools();
+}
+
+#[tauri::command]
+pub fn quit_editors(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+fn download(url: &Url) -> Result<Vec<u8>, String> {
+    if !allowed(url) || !matches!(url.scheme(), "http" | "https") {
+        return Err("仅支持 HTTP 或 HTTPS 图纸链接".into());
+    }
+    let output = Command::new("/usr/bin/curl")
+        .args([
+            "-q",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--globoff",
+            "--proto",
+            "=https,http",
+            "--max-redirs",
+            "5",
+            "--max-time",
+            "45",
+            "--max-filesize",
+            "67108864",
+            "--url",
+            url.as_str(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(output.stdout)
+}
+
+#[tauri::command]
+pub async fn download_diagram(
+    window: WebviewWindow,
+    url: Url,
+) -> Result<tauri::ipc::Response, String> {
+    if !allowed(&url) || !matches!(url.scheme(), "http" | "https") {
+        return Err("仅支持 HTTP 或 HTTPS 图纸链接".into());
+    }
+    let choice = rfd::AsyncMessageDialog::new()
+        .set_parent(&window)
+        .set_title("下载图纸或图形库？")
+        .set_description(url.as_str())
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show()
+        .await;
+    if choice != rfd::MessageDialogResult::Ok {
+        return Err("AbortError".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || download(&url).map(tauri::ipc::Response::new))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[test]
+fn download_only_http_documents() {
+    use std::io::{Read, Write};
+    for invalid in [
+        "file:///tmp/ignored",
+        "mailto:test@example.com",
+        "https://user@host/",
+    ] {
+        assert!(download(&Url::parse(invalid).unwrap()).is_err());
+    }
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!(
+        "http://{}/sample.drawio",
+        server.local_addr().unwrap()
+    ))
+    .unwrap();
+    std::thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        let mut request = [0; 1024];
+        assert!(conn.read(&mut request).unwrap() > 0);
+        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n<mxfile/>")
+            .unwrap();
+    });
+    assert_eq!(download(&url).unwrap(), b"<mxfile/>");
 }

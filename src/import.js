@@ -26,3 +26,55 @@ window.diagramImport = {
     return node
   }
 }
+
+window.installUrlImport = (ui,asUrl) => {
+  const invoke = window.__TAURI__.core.invoke
+  async function load(mode, input) {
+    const current = ui.getCurrentFile()
+    try {
+      const url = new URL(input)
+      const bytes = await invoke('download_diagram',{url:url.href})
+      if (ui.getCurrentFile() !== current) throw Error(mxResources.get('fileChanged'))
+      const name = decodeURIComponent(url.pathname.split('/').pop() || 'Diagram.drawio')
+      const type = /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : 'text/xml'
+      const file = new File([bytes],name,{type})
+      if (mode === 'importFrom') return ui.importFiles([file],null,null,ui.maxImageSize)
+      if (mode === 'openLibraryFrom') {
+        const xml = await file.text()
+        const node = mxUtils.parseXml(xml).documentElement
+        if (node.nodeName !== 'mxlibrary' || !Array.isArray(JSON.parse(mxUtils.getTextContent(node)))) {
+          throw Error(mxResources.get('notALibraryFile'))
+        }
+        ui.loadLibrary(new UrlLibrary(ui,xml,url.href))
+        ui.showSidebar()
+        return
+      }
+      if (window.diagramImport.foreign(name)) return ui.openFileHandle(null,name,file,true)
+      let xml
+      if (type === 'image/png' || /\.pdf$/i.test(name)) {
+        const data = await asUrl(new Blob([bytes],{type:type === 'image/png' ? type : 'application/pdf'}))
+        xml = type === 'image/png' ? ui.extractGraphModelFromPng(data) : window.diagramImport.pdf(data)
+      } else xml = await file.text()
+      const model = window.diagramImport.model(xml,name)
+      ui.openLocalFile(mxUtils.getXml(model),name,true)
+    } catch (error) {
+      if (error !== 'AbortError') ui.handleError({message:String(error?.message || error)})
+    }
+  }
+  for (const mode of ['openFrom','importFrom','openLibraryFrom']) {
+    const prompt = () => {
+      const dialog = new FilenameDialog(ui,'',mxResources.get(mode === 'importFrom' ? 'import' : 'open'),
+        url => load(mode,url),mxResources.get('url'))
+      ui.showDialog(dialog.container,360,80,true,true)
+      dialog.init()
+    }
+    ui.actions.addAction(mode+'Url',prompt)
+    const menu = ui.menus.get(mode)
+    const populate = menu.funct
+    menu.funct = function(popup,parent) {
+      populate.apply(this,arguments)
+      popup.addSeparator(parent)
+      popup.addItem(mxResources.get('url')+'...',null,prompt,parent)
+    }
+  }
+}

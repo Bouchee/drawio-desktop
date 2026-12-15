@@ -5,6 +5,14 @@ export async function testMenu(ui, invoke) {
   const check = (ok, step) => { if (!ok) throw new Error('menu: ' + step) }
   check(!isLocalStorage && ui.menus.get('language'), 'language menu enabled')
   check(ui.actions.get('scratchpad') && ui.isScratchpadEnabled(), 'scratchpad available')
+  for (const id of ['autoBkp','drafts','plugins','googleFonts','desktopZoomIn','desktopZoomOut',
+    'desktopResetZoom','openDevTools','exit','newLibrary','openLibrary','website','embedHtml','embedImage',
+    'embedSvg','embedIframe','embedNotion','googleDocs','googleSheets','googleSlides','microsoftOffice','liveImage']) {
+    check(typeof ui.actions.get(id)?.funct === 'function',id)
+  }
+  for (const id of ['desktopZoomIn','desktopZoomOut','desktopResetZoom']) await ui.actions.get(id).funct()
+  check(ui.actions.get('searchHelp').isEnabled(), 'Fusion help search')
+  check(ui.getCurrentFile().isRenamable() === !ui.getCurrentFile().fileHandle, 'file-backed title')
   const unit = graph.view.unit
   graph.view.setUnit(unit === mxConstants.POINTS ? mxConstants.INCHES : mxConstants.POINTS)
   check(JSON.parse(localStorage.getItem(mxSettings.key))?.unit === graph.view.unit, 'persist units')

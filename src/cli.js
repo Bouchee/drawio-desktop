@@ -37,12 +37,21 @@ window.renderCli = async (ui, job) => {
     return text
   }
 
-  const node = window.diagramImport.model(await readDiagram(),name)
+  const source = await readDiagram()
+  const node = window.diagramImport.model(source,name)
   const pages = node.nodeName === 'mxfile' ? Array.from(node.getElementsByTagName('diagram')) : [node]
   const from = job.from ?? 1
   const to = job.to ?? (job.allPages || (format === 'xml' && job.from == null) ? pages.length : from)
   if (from < 1 || from > to || to > pages.length) throw Error('Page out of range: ' + from + '..' + to)
   if (to > from && ['png','jpg','jpeg'].includes(format)) throw Error('Select one page for raster output')
+  if (format === 'html') {
+    const {buildHtmlExport} = await import('./html-export.js')
+    const title = name.replace(/\.[^.]+$/, '')
+    // The viewer selects a page within the original document, including cross-page links.
+    const options = {...job,pageIndex:job.from == null ? null : from - 1}
+    const xml = /^\s*(?:<\?xml[^>]*>\s*)?<(mxGraphModel|mxfile)\b/.test(source) ? source : mxUtils.getXml(node)
+    return encode(Array.from(buildHtmlExport(xml,title,options)).join(''))
+  }
   const layers = job.layers ? job.layers.split(',').map(Number) : null
   for (const [i,page] of pages.entries()) {
     if (i < from - 1 || i >= to) {
@@ -69,8 +78,6 @@ window.renderCli = async (ui, job) => {
   const diagram = () => ui.getFileData(true, null, null, null, true, false, null, null, null, !!job.uncompressed)
   if (format === 'xml') return encode(diagram())
   if (format === 'json') return encode(JSON.stringify(ui.createJsonForExport(true, !!job.embed, false, false), null, 2))
-  if (format === 'html') return encode(ui.getHtml2(diagram(), graph, name))
-
   if (graph.mathEnabled) await new Promise(resolve => Editor.loadMath(resolve))
   if (to > from) await new Promise(resolve => ui.prepareOtherPages(resolve))
   trace("fontsStart")

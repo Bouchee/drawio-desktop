@@ -83,7 +83,16 @@ try {
   const json = JSON.parse(convert(source,'first.json','-e').toString())
   assert.equal(json.pages.length,1)
   assert.match(json.data,/Visible-One/)
-  assert.match(convert(source,'index.html','-a').toString(),/data-mxgraph=/)
+  assert.match(convert(source,'index.html','-a').toString(),/pages zoom layers tags lightbox/)
+  const custom = convert(source,'custom.html','-p','2','--html-theme','dark','--html-link-target','self',
+    '--html-link-color','#abcdef','--html-edit-link','https://example.org/edit','--html-zoom','false',
+    '--html-layers','false','--html-tags','false','--html-lightbox','false','--html-fit','false').toString()
+  assert.match(custom,/style="" data-mxgraph=/)
+  const viewer = JSON.parse(custom.match(/data-mxgraph="([^"]+)"/)[1].replaceAll('&quot;','"'))
+  assert.equal(viewer.page,1)
+  assert.match(viewer.xml,/One.*Two/s)
+  assert.deepEqual([viewer['dark-mode'],viewer.target,viewer.highlight,viewer.edit,viewer.lightbox,viewer.toolbar],
+    ['dark','_self','#abcdef','https://example.org/edit',false,undefined])
   write('invalid.mmd',Buffer.concat([Buffer.from('graph TD\nA['),Buffer.from([255]),Buffer.from('] --> B')]))
   run(['-o','invalid.xml','invalid.mmd'],1)
   assert(!existsSync(join(dir,'invalid.xml')))

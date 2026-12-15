@@ -19,7 +19,7 @@
     const describe = (bytes, modified) => new File([bytes], name,
       {lastModified: modified, type: /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : pdfName(name) ? 'application/pdf' : ''})
     return {
-      kind: 'file', name, id,
+      kind: 'file', name, id, path:entry.path,
       async release() {
         if (released) return
         released = true
@@ -52,7 +52,7 @@
               : {data:(await asUrl(new Blob([value]))).split(',')[1]}
           },
           async close() {
-            const modified = await invoke('write_document', {id, ...payload})
+            const modified = await invoke('write_document', {id, ...payload, backup:localStorage.getItem('desktop.backup') !== '0'})
             // Keep first reads on the native path for recent-file registration.
             if (descriptor) descriptor = describe(content, modified)
           },
@@ -90,7 +90,20 @@
     syncTitle()
     const drafts = window.createDrafts(ui, payload => invoke('snapshot',payload))
     let closing = false
-    setInterval(() => { if (!closing) drafts.tick() },2000)
+    let draftTimer
+    ui.scheduleDrafts = () => {
+      clearInterval(draftTimer)
+      const seconds = mxSettings.getDraftSaveDelay() ?? 5
+      EditorUi.draftSaveDelay = seconds * 1000
+      if (seconds > 0) draftTimer = setInterval(() => { if (!closing) drafts.tick() }, EditorUi.draftSaveDelay)
+    }
+    ui.scheduleDrafts()
+    window.addEventListener('storage', event => {
+      if (event.key === mxSettings.key && event.newValue) {
+        mxSettings.setDraftSaveDelay(JSON.parse(event.newValue).draftSaveDelay)
+        ui.scheduleDrafts()
+      }
+    })
     const saveFile = ui.saveFile.bind(ui)
     ui.saveFile = (forceDialog, success) => {
       const file = ui.getCurrentFile()
@@ -161,7 +174,7 @@
         return
       }
       try {
-        const xml = await window.diagramImport.convert(ui,file,name)
+        const xml = await window.diagramImport.convert(ui,file,name,window.launchTransform?.mermaidImage)
         window.diagramImport.model(xml,name)
         ui.spinner.stop()
         // Converted XML must never autosave over a source file.
@@ -193,6 +206,8 @@
         if (ui.getCurrentFile()?.fileHandle !== source) await source.release()
       }
     }
+    // A browser-only title change leaves an open document bound to its old disk path.
+    LocalFile.prototype.isRenamable = function() { return !this.fileHandle }
     const autosave = LocalFile.prototype.isAutosave
     LocalFile.prototype.isAutosave = function() {
       if (!pdfName(this.fileHandle?.name)) return autosave.call(this)
@@ -224,7 +239,7 @@
           let choice
           try {
             const title = file.getTitle() || 'Diagram.drawio'
-            await drafts.checkpoint(file)
+            if (EditorUi.draftSaveDelay > 0) await drafts.checkpoint(file)
             choice = await invoke('close_choice',{title})
           } finally {
             if (resume && choice !== 'save' && choice !== 'discard' &&
@@ -246,6 +261,7 @@
     }
     window.installExports(ui)
     window.installMenu(ui)
+    window.installUrlImport(ui,asUrl)
     window.installSync(ui,handle)
     window.installLibraries(ui,handle)
     invoke('ready').then(async ([entry, draft]) => {

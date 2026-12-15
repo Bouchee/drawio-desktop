@@ -37,7 +37,11 @@
         "role": "Editor"
       },
       {
-        "ext": ["vsdx", "vstx", "vssx", "vsd", "vst", "vss", "mmd", "mermaid"],
+        "ext": ["vsdx", "mmd", "mermaid"],
+        "role": "Editor"
+      },
+      {
+        "ext": ["vstx", "vssx", "vsd", "vst", "vss"],
         "role": "Viewer"
       }
     ],

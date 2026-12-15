@@ -32,7 +32,7 @@ try {
       assert.match(result.stderr,pattern)
       return result.stderr
     }
-    for (const step of ['write','read']) {
+    for (const step of ['write','read','preferences','restart']) {
       const path = dir+'/config-'+step+'.drawio'
       writeFileSync(path,readFileSync(file))
       checkRun([path],new RegExp('PASS config '+step))
@@ -157,7 +157,57 @@ function test(testExports,testMenu,testSync,testLibrary) {
       await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
       const graph=ui.editor.graph
       const parent=graph.getDefaultParent()
+      if (f?.fileHandle?.name === 'config-preferences.drawio') {
+        ui.alert = () => {}
+        ui.actions.get('autoBkp').funct()
+        ui.actions.get('googleFonts').funct()
+        ui.actions.get('drafts').funct()
+        const dialog = document.querySelector('.geDialog')
+        dialog.querySelector('input').value = '7'
+        dialog.querySelector('.gePrimaryBtn').click()
+        await new Promise(resolve=>setTimeout(resolve,350))
+        ui.actions.get('plugins').funct()
+        await new Promise(resolve=>setTimeout(resolve,350))
+        const plugins = document.querySelector('.geDialog')
+        await invoke('report',{message:'plugin buttons '+[...plugins.querySelectorAll('button')].map(b=>b.textContent)})
+        const add = [...plugins.querySelectorAll('button')].find(b=>b.textContent.startsWith(mxResources.get('add')))
+        add.click()
+        await new Promise(resolve=>setTimeout(resolve,350))
+        const select = [...document.querySelectorAll('.geDialog select')].find(el=>el.options.length===App.publicPlugin.length)
+        select.value = App.pluginRegistry.anon
+        select.closest('.geDialog').querySelector('.gePrimaryBtn').click()
+        await new Promise(resolve=>setTimeout(resolve,350))
+        plugins.querySelector('.gePrimaryBtn').click()
+        await invoke('report',{message:'settings '+JSON.stringify([mxSettings.getPlugins(),EditorUi.draftSaveDelay])})
+        if (mxSettings.getPlugins().includes(App.pluginRegistry.anon) && EditorUi.draftSaveDelay === 7000)
+          await invoke('report',{message:'PASS config preferences'})
+        return invoke('close_editor')
+      }
+      if (f?.fileHandle?.name === 'config-restart.drawio') {
+        const values = [!!ui.actions.get('anonymizeCurrentPage'),EditorUi.draftSaveDelay,
+          ui.actions.get('autoBkp').isSelected(),urlParams.isGoogleFontsEnabled]
+        await invoke('report',{message:'restart '+JSON.stringify(values)})
+        if (JSON.stringify(values) === JSON.stringify([true,7000,false,'1']))
+          await invoke('report',{message:'PASS config restart'})
+        mxSettings.setPlugins([])
+        mxSettings.setDraftSaveDelay(5)
+        mxSettings.save()
+        localStorage.removeItem('desktop.googleFonts')
+        localStorage.removeItem('desktop.backup')
+        return invoke('close_editor')
+      }
       if (f?.fileHandle?.name === 'config-write.drawio') {
+        ui.actions.get('properties').funct()
+        await new Promise(resolve=>setTimeout(resolve,300))
+        const path = f.fileHandle.path
+        if (!path?.endsWith('/config-write.drawio') ||
+            ![...document.querySelectorAll('.geDialog input')].some(el=>el.disabled && el.value===path)) {
+          await invoke('report',{message:'FAIL document path'})
+          return invoke('close_editor')
+        }
+        await invoke('report',{message:'PASS document path'})
+        ui.hideDialog()
+        await new Promise(resolve=>setTimeout(resolve,300))
         ui.actions.get('simpleSettings').funct()
         const visible = document.querySelector('.geDialog').innerText.includes(mxResources.get('configuration'))
         ui.hideDialog()

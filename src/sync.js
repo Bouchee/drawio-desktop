@@ -6,6 +6,18 @@ window.installSync = (ui, handle) => {
   let busy = false
   let warned
 
+  let paths = []
+  const refresh = () => invoke('recent_files').then(list => { paths = list }).catch(fail)
+  ui.editor.addListener('fileLoaded',refresh)
+  window.addEventListener('focus',refresh)
+  refresh()
+  ui.menus.put('openRecent',new Menu((menu,parent) => {
+    for (const path of paths) {
+      menu.addItem(path,null,() => invoke('open_recent',{path}).catch(fail),parent)
+    }
+    menu.addSeparator(parent)
+    menu.addItem(mxResources.get('reset'),null,() => invoke('clear_recent').then(refresh).catch(fail),parent)
+  }))
   async function recent() {
     const paths = await invoke('recent_files')
     const panel = document.createElement('div')
@@ -27,7 +39,7 @@ window.installSync = (ui, handle) => {
     panel.append(list)
     if (paths.length) panel.append(mxUtils.button('清空列表', () => {
       ui.hideDialog()
-      invoke('clear_recent').catch(fail)
+      invoke('clear_recent').then(refresh).catch(fail)
     }))
     panel.append(mxUtils.button('关闭', () => ui.hideDialog()))
     ui.showDialog(panel, 500, 360, true, true)

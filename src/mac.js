@@ -45,12 +45,8 @@ window.installMac = ui => {
   })
   spell.setToggleAction(true)
   spell.setSelectedCallback(spellEnabled)
-  const extras = ui.menus.get('extras')
-  const populate = extras.funct
-  extras.funct = function(menu, parent) {
-    populate.apply(this, arguments)
-    ui.menus.addMenuItem(menu, 'spellCheck', parent)
-  }
+  window.installPreferences(ui)
+  window.loadDesktopPlugins()
 
   // Use draw.io's shared resize box for large selections. Recreating individual
   // sizers on zoom and undo dominates WebKit redraw time. Honor explicit settings.

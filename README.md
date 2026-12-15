@@ -1,6 +1,6 @@
 # draw.io for macOS · Tauri
 
-An independent, offline desktop client for editing `.drawio` files on Apple Silicon.
+An independent desktop client for editing `.drawio` files on Apple Silicon.
 It runs the draw.io 32.8.8 editor in macOS WKWebView. Rust handles local files,
 recovery, native menus and command-line exports.
 
@@ -10,7 +10,7 @@ recovery, native menus and command-line exports.
 
 Install Xcode Command Line Tools, Rust stable, Node.js with npm and [uv](https://docs.astral.sh/uv/). Copy the
 [official draw.io 32.8.8 app](https://github.com/jgraph/drawio-desktop/releases/tag/v32.8.8)
-to `/Applications`. The build reads Fusion resources from the signed app.
+to `/Applications`. The build reads Fusion resources and the HTML export module from the signed app.
 The finished client runs independently of Electron.
 
 ```sh
@@ -29,7 +29,7 @@ For a release archive or a custom app location, see [BUILD.md](BUILD.md).
 
 - Open and save local diagrams, import Visio and Mermaid files, and manage local shape libraries.
 - Export SVG, PNG and PDF. Include the diagram data to reopen a PDF in the editor.
-- Recover unsaved work after a crash. Before overwriting a file, the app keeps one previous version in the same directory.
+- Recover unsaved work after a crash. Automatic backup keeps the previous version by default. Set the draft interval to zero to disable draft writes.
 
 Saving an editable PDF rewrites the document. Keep the original if it contains signatures or third-party annotations.
 
@@ -48,8 +48,10 @@ The last command walks subdirectories and skips existing outputs. Without `-k`, 
 
 ## Scope and attribution
 
-This fork targets macOS on Apple Silicon. It does not provide cloud integrations,
-third-party plugins or automatic updates. For other platforms, see
+This fork targets macOS on Apple Silicon. It supports bundled plugins, optional Google Fonts,
+local templates, viewer links and embedding. Restart after changing plugins or Google Fonts.
+URL imports ask for confirmation before downloading. The client does not install external plugins
+or application updates. For other platforms, see
 [draw.io Desktop](https://github.com/jgraph/drawio-desktop).
 
 This project is independent of JGraph. The desktop code is licensed under

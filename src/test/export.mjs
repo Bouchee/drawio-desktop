@@ -33,6 +33,14 @@ export async function testExports(ui, invoke) {
     graph.insertVertex(graph.getDefaultParent(), null, '中文 (A) $$x^2$$', 40, 40, 190, 72,
       'html=1;fontFamily=' + font + ';fillColor=#e0f2fe;')
     check(graph.container.querySelector('mjx-container'), 'formula layout')
+    for (const [action,pattern] of [['embedHtml',/data-mxgraph=/],['embedImage',/data:image\/png/],['embedSvg',/<svg|data:image\/svg/]]) {
+      ui.actions.get(action).funct()
+      await new Promise(resolve=>setTimeout(resolve,250))
+      document.querySelector('.geDialog .gePrimaryBtn').click()
+      const file = await output()
+      check(file.name === 'embed.html' && pattern.test(await file.text()),action)
+      await invoke('report',{message:'PASS '+action+' '+file.size})
+    }
     ui.exportImage(2, true, true, false, true, 10, false, false, 'png', false, 300, 'light', 'diagram')
     const png = await output()
     const data = await url(png)

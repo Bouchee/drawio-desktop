@@ -22,6 +22,7 @@ use tauri::{Manager, State, WebviewWindow};
 #[derive(Serialize)]
 struct Entry {
     id: usize,
+    path: PathBuf,
     name: String,
 }
 #[derive(Default)]
@@ -134,7 +135,9 @@ fn set_title(window: WebviewWindow, title: String) {
 #[tauri::command]
 fn report(message: String) {
     if cfg!(debug_assertions) || std::env::var_os("DRAWIO_DIAGNOSTICS").is_some() {
-        eprintln!("{message}");
+        use std::io::Write;
+        // A failed diagnostic stream must not abort an editor with unsaved changes.
+        let _ = writeln!(std::io::stderr(), "{message}");
     }
 }
 #[tauri::command]
@@ -248,7 +251,11 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             mac::font_book,
+            mac::interface_zoom,
+            mac::developer_tools,
+            mac::quit_editors,
             mac::open_external,
+            mac::download_diagram,
             menu::copy_png,
             menu::update_menu,
             export::local_fonts,
@@ -342,9 +349,15 @@ mod tests {
         let mut files = Files::default();
         let entry = files.register(path.clone()).unwrap();
         let doc = files.document(entry.id).unwrap();
-        doc.save(b"first").unwrap();
-        doc.save(b"second").unwrap();
+        doc.save(b"first", true).unwrap();
+        doc.save(b"second", true).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(
+            fs::read(dir.path().join(".中文.drawio.bkp")).unwrap(),
+            b"first"
+        );
+        doc.save(b"third", false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"third");
         assert_eq!(
             fs::read(dir.path().join(".中文.drawio.bkp")).unwrap(),
             b"first"
@@ -354,7 +367,7 @@ mod tests {
             .unwrap()
             .set_modified(UNIX_EPOCH)
             .unwrap();
-        assert!(doc.save(b"stale").is_err());
+        assert!(doc.save(b"stale", true).is_err());
         assert_eq!(fs::read(path).unwrap(), b"external");
     }
 
@@ -366,7 +379,11 @@ mod tests {
         let mut files = Files::default();
         files.register(path.clone()).unwrap();
         std::os::unix::fs::symlink(&path, dir.path().join(".safe.drawio.bkp")).unwrap();
-        assert!(files.document(0).unwrap().save(b"replacement").is_err());
+        assert!(files
+            .document(0)
+            .unwrap()
+            .save(b"replacement", true)
+            .is_err());
         assert_eq!(fs::read(path).unwrap(), b"original");
     }
 
@@ -378,7 +395,11 @@ mod tests {
         let entry = files.register(path.clone()).unwrap();
         assert!(!path.exists());
         fs::write(&path, b"existing").unwrap();
-        assert!(files.document(entry.id).unwrap().save(b"new").is_err());
+        assert!(files
+            .document(entry.id)
+            .unwrap()
+            .save(b"new", true)
+            .is_err());
         assert_eq!(fs::read(&path).unwrap(), b"existing");
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&path, &link).unwrap();

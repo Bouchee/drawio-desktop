@@ -6,8 +6,59 @@ window.installMenu = ui => {
     return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))
   }
   const openWindow = command => invoke(command).catch(error => ui.handleError({message: String(error)}))
+  const newDiagram = ui.actions.get('new').funct
+  ui.actions.get('new').funct = () => ui.getCurrentFile() ? openWindow('new_window') : newDiagram()
   ui.actions.get('open').funct = () => openWindow('open_window')
   ui.actions.get('close').funct = () => window.desktopClose()
+  ui.actions.addAction('newLibrary...', () => ui.showLibraryDialog(null,null,null,null,App.MODE_DEVICE))
+  ui.actions.addAction('openLibrary...', () => ui.pickLibrary(App.MODE_DEVICE))
+  ui.actions.addAction('exit', () => openWindow('quit_editors'))
+  ui.actions.addAction('openDevTools', () => openWindow('developer_tools'))
+  ui.actions.addAction('website...', () => graph.openLink('https://www.drawio.com'))
+  const steps = [0.25,0.33,0.5,0.67,0.75,0.8,0.9,1,1.1,1.25,1.5,1.75,2,2.5,3,4,5]
+  let zoom = window.initialInterfaceZoom ?? 1
+  const scaleTo = scale => {
+    zoom = scale
+    return invoke('interface_zoom',{scale}).catch(error => ui.handleError({message:String(error)}))
+  }
+  ui.actions.put('desktopZoomIn',new Action('zoomIn',() => scaleTo(steps.find(x => x > zoom + 0.01) ?? 5)))
+  ui.actions.put('desktopZoomOut',new Action('zoomOut',() => scaleTo(steps.findLast(x => x < zoom - 0.01) ?? 0.25)))
+  ui.actions.put('desktopResetZoom',new Action('actualSize',() => scaleTo(1)))
+  ui.actions.get('import').funct = () => ui.importLocalFile(true)
+  for (const [id,key] of Object.entries({new:'N',open:'O',turn:'R'})) {
+    ui.actions.get(id).shortcut = Editor.ctrlKey + '+' + key
+  }
+  const menus = ui.menus
+  ui.actions.get('support').funct = () => ui.openLink('https://github.com/jgraph/drawio-desktop/wiki/Getting-Support')
+  ui.isSimpleHelpSearchAvailable = () => !!ui.isSimpleOmnibox?.()
+  menus.put('help',new Menu((menu,parent) => {
+    if (ui.isSimpleHelpSearchAvailable()) menus.addMenuItem(menu,'searchHelp',parent)
+    else menu.addItem(mxResources.get('searchHelp')+'...',null,() => {
+      const dialog = new FilenameDialog(ui,'',mxResources.get('search'),term => {
+        if (term.trim()) ui.searchHelp(term.trim())
+      },mxResources.get('searchHelp'))
+      ui.showDialog(dialog.container,320,80,true,true)
+      dialog.init()
+    },parent)
+    menus.addMenuItems(menu,['-','keyboardShortcuts','quickStart','website','support','-',
+      'desktopResetZoom','desktopZoomIn','desktopZoomOut','-','openDevTools','-','about'],parent)
+  }))
+  menus.put('file',new Menu((menu,parent) => {
+    menus.addMenuItems(menu,['new','open'],parent)
+    menus.addSubmenu('openRecent',menu,parent)
+    menus.addMenuItems(menu,['-','synchronize','-','save','saveAs','-','import'],parent)
+    menus.addLastExportItem?.(menu,parent)
+    menus.addSubmenu('exportAs',menu,parent)
+    menus.addSubmenu('embed',menu,parent)
+    menus.addMenuItems(menu,['presentationMode','-','newLibrary','openLibrary','-','properties',
+      'pageSetup','print','-','close','-','exit'],parent)
+  }))
+  const exportMenu = menus.get('exportAs')
+  const populateExport = exportMenu.funct
+  exportMenu.funct = function(menu,parent) {
+    populateExport.apply(this,arguments)
+    menus.addSubmenu('embed',menu,parent)
+  }
   window.desktopMenu = command => {
     if (editingText() && ['undo', 'redo', 'selectAll'].includes(command)) {
       return document.execCommand(command)
@@ -15,8 +66,6 @@ window.installMenu = ui => {
     if (ui.dialog) return
     if (command === 'pdfAutosave') return ui.desktopPdfAutosave()
     if (command === 'fontBook') return openWindow('font_book')
-    if (command === 'newLibrary') return ui.showLibraryDialog(null,null,null,null,App.MODE_DEVICE)
-    if (command === 'openLibrary') return ui.pickLibrary(App.MODE_DEVICE)
     if (command === 'new') return openWindow('new_window')
     const action = ui.actions.get(command)
     if (action?.isEnabled()) return action.funct()

@@ -8,7 +8,7 @@
 
 The public editor sources omit the Fusion theme. The build verifies the official
 app's signature, version and resource hashes before copying the required frontend
-files into the local build. The source release contains no extracted Fusion files.
+files and the HTML export module into the local build. The source release contains no extracted Fusion files.
 If the official app is elsewhere, set `DRAWIO_FUSION_APP` to its full `.app` path.
 
 The current branch also requires [uv](https://docs.astral.sh/uv/) for DMG packaging.

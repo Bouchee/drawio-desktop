@@ -15,8 +15,9 @@ export function copyFusion(app, out, version) {
   // ASAR contains a length-prefixed JSON index. Offsets start after its padded header.
   const base = 8 + archive.readUInt32LE(4)
   const index = JSON.parse(archive.toString('utf8',16,16 + archive.readUInt32LE(12)))
-  for (const name of ['js/bootstrap.js','js/app.min.js','js/extensions.min.js','js/fusion.min.js','styles/fusion.min.css']) {
-    const entry = ('drawio/src/main/webapp/'+name).split('/').reduce((dir,key)=>dir?.files?.[key],index)
+  for (const name of ['js/bootstrap.js','js/app.min.js','js/extensions.min.js','js/fusion.min.js','styles/fusion.min.css','html-export.js']) {
+    const prefix = name === 'html-export.js' ? 'src/main/' : 'drawio/src/main/webapp/'
+    const entry = (prefix+name).split('/').reduce((dir,key)=>dir?.files?.[key],index)
     assert(entry?.size && !entry.unpacked && entry.integrity?.algorithm === 'SHA256',name)
     const start = base + Number(entry.offset)
     const bytes = archive.subarray(start,start + entry.size)
