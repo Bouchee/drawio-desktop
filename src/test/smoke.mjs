@@ -159,6 +159,8 @@ function test(testExports,testMenu,testSync,testLibrary) {
       const parent=graph.getDefaultParent()
       if (f?.fileHandle?.name === 'config-preferences.drawio') {
         ui.alert = () => {}
+        if (ui.editor.autosave !== false) throw Error('fresh desktop autosave')
+        ui.actions.get('autosave').funct()
         ui.actions.get('autoBkp').funct()
         ui.actions.get('googleFonts').funct()
         ui.actions.get('drafts').funct()
@@ -184,6 +186,8 @@ function test(testExports,testMenu,testSync,testLibrary) {
         return invoke('close_editor')
       }
       if (f?.fileHandle?.name === 'config-restart.drawio') {
+        if (ui.editor.autosave !== true) throw Error('autosave preference lost')
+        ui.actions.get('autosave').funct()
         const values = [!!ui.actions.get('anonymizeCurrentPage'),EditorUi.draftSaveDelay,
           ui.actions.get('autoBkp').isSelected(),urlParams.isGoogleFontsEnabled]
         await invoke('report',{message:'restart '+JSON.stringify(values)})

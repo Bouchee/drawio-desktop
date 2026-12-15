@@ -38,6 +38,8 @@ const bootstrap = out+'/js/bootstrap.js'
 // local scratchpad. Assert the upstream guards still exist after upgrades.
 const editor = out+'/js/app.min.js'
 const allowDesktop = '(isLocalStorage||!window.desktopCli)'
+// Match desktop defaults without resetting an explicit autosave preference.
+replace(editor,/(autosave[:=])!EditorUi\.isElectronApp/g,'$1false')
 // Enable both the configuration dialog and its startup reader.
 replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\?\w+\.actions\.addAction\("configuration\.\.\.")/,allowDesktop)
 replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\)\{var \w+=localStorage\.getItem\(Editor\.configurationKey\))/,allowDesktop)

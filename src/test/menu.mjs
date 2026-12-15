@@ -11,6 +11,8 @@ export async function testMenu(ui, invoke) {
     check(typeof ui.actions.get(id)?.funct === 'function',id)
   }
   for (const id of ['desktopZoomIn','desktopZoomOut','desktopResetZoom']) await ui.actions.get(id).funct()
+  const fullscreen = ui.actions.get('fullscreen')
+  check(fullscreen.isVisible() && fullscreen.isSelected() === await invoke('editor_fullscreen',{toggle:false}), 'native fullscreen state')
   check(ui.actions.get('searchHelp').isEnabled(), 'Fusion help search')
   check(ui.getCurrentFile().isRenamable() === !ui.getCurrentFile().fileHandle, 'file-backed title')
   const unit = graph.view.unit

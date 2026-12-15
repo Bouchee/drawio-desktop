@@ -252,6 +252,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             mac::font_book,
             mac::interface_zoom,
+            mac::editor_fullscreen,
             mac::developer_tools,
             mac::quit_editors,
             mac::open_external,

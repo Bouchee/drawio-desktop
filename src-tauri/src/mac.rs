@@ -122,6 +122,15 @@ pub fn interface_zoom(window: WebviewWindow, scale: f64) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn editor_fullscreen(window: WebviewWindow, toggle: bool) -> Result<bool, String> {
+    let active = window.is_fullscreen().map_err(|e| e.to_string())?;
+    if toggle {
+        window.set_fullscreen(!active).map_err(|e| e.to_string())?;
+    }
+    Ok(active ^ toggle)
+}
+
+#[tauri::command]
 pub fn developer_tools(window: WebviewWindow) {
     window.open_devtools();
 }

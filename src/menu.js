@@ -15,6 +15,16 @@ window.installMenu = ui => {
   ui.actions.addAction('exit', () => openWindow('quit_editors'))
   ui.actions.addAction('openDevTools', () => openWindow('developer_tools'))
   ui.actions.addAction('website...', () => graph.openLink('https://www.drawio.com'))
+  const fullscreen = ui.actions.get('fullscreen')
+  let active = false
+  const syncFullscreen = toggle => invoke('editor_fullscreen',{toggle})
+    .then(value => { active = value })
+    .catch(error => ui.handleError({message:String(error)}))
+  fullscreen.visible = true
+  fullscreen.funct = () => syncFullscreen(true)
+  fullscreen.setSelectedCallback(() => active)
+  window.addEventListener('resize', () => syncFullscreen(false))
+  syncFullscreen(false)
   const steps = [0.25,0.33,0.5,0.67,0.75,0.8,0.9,1,1.1,1.25,1.5,1.75,2,2.5,3,4,5]
   let zoom = window.initialInterfaceZoom ?? 1
   const scaleTo = scale => {
