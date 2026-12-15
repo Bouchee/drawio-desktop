@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "drawio-tauri"
-version = "32.8.0"
+version = "32.8.8"
 dependencies = [
  "base64 0.22.1",
  "block2",

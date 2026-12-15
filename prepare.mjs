@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {copyFusion} from './fusion.mjs'
 const source = 'drawio/src/main/webapp'
 const version = readFileSync('drawio/VERSION','utf8').trim()
-assert.equal(version,'32.8.0')
+assert.equal(version,'32.8.8')
 const app = process.env.DRAWIO_FUSION_APP || [
   resolve('../Applications/draw.io.app'), '/Applications/draw.io.app'
 ].find(existsSync)

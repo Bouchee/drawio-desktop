@@ -1,6 +1,6 @@
 {
   "productName": "draw.io Tauri",
-  "version": "32.8.0",
+  "version": "32.8.8",
   "identifier": "io.github.bouchee.drawio",
   "build": {
     "beforeDevCommand": "npm run prepare:web",

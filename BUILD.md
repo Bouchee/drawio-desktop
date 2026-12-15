@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - An Apple Silicon Mac with Xcode Command Line Tools, Git, Rust stable and Node.js with npm.
-- The official [draw.io 32.8.0 macOS app](https://github.com/jgraph/drawio-desktop/releases/tag/v32.8.0).
+- The official [draw.io 32.8.8 macOS app](https://github.com/jgraph/drawio-desktop/releases/tag/v32.8.8).
   Copy `draw.io.app` from the disk image to `/Applications`.
 
 The public editor sources omit the Fusion theme. The build verifies the official
@@ -18,6 +18,7 @@ It runs the pinned version of dmgbuild in an isolated environment.
 
 For the current branch, follow the [README](README.md). The two methods below
 reproduce Preview 1, which builds the application bundle only.
+Preview 1 requires the matching official 32.8.0 app.
 
 ### Git checkout
 
@@ -46,7 +47,7 @@ git clone --depth 1 --branch v32.8.0 https://github.com/jgraph/drawio.git drawio
 Run from the project root. Check the editor revision before building.
 
 ```sh
-test "$(git -C drawio rev-parse HEAD)" = 87d742c0a2dd2b730fac6a19d1896434367b6dbd || exit 1
+test "$(cat drawio/VERSION)" = "$(node -p "require('./package.json').version")" || exit 1
 npm ci
 npm run build
 app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/draw.io Tauri.app"
@@ -64,8 +65,8 @@ To package an existing release build again, run `npm run postbuild`.
 
 ```sh
 cd release
-shasum -a 256 -c drawio-tauri-32.8.0-macos-arm64.dmg.sha256
-open drawio-tauri-32.8.0-macos-arm64.dmg
+shasum -a 256 -c drawio-tauri-32.8.8-macos-arm64.dmg.sha256
+open drawio-tauri-32.8.8-macos-arm64.dmg
 cd ..
 ```
 
