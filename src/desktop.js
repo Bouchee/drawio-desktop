@@ -47,10 +47,13 @@
   window.desktopReady = ui => {
     if (window.desktopCli) {
       const run = async () => {
+        const profile=window.cliProfile
+        if(profile) profile.ready=Date.now()
         window.installExports(ui)
         const bytes = await window.renderCli(ui,await invoke('cli_job'))
         const data = (await asUrl(new Blob([bytes]))).split(',')[1]
-        await invoke('cli_done',{data})
+        if(profile) profile.encoded=Date.now()
+        await invoke('cli_done',{data,profile})
       }
       run().catch(e=>invoke('cli_done',{error:String(e?.message || e)}))
       return

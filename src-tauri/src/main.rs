@@ -179,6 +179,7 @@ async fn open_window(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 fn main() {
+    cli::mark("main");
     let args = cli::Args::parse_from(
         std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")),
     );

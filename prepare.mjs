@@ -27,13 +27,14 @@ replace(out+'/index.html',/<script src="js\/bootstrap\.js">/,`<meta http-equiv="
 ${scripts.map(name => `<script src="${name}"></script>`).join('\n')}
 <script src="js/bootstrap.js">`)
 const bootstrap = out+'/js/bootstrap.js'
-replace(bootstrap,/App\.main\(\);/,'App.main(window.desktopReady);')
+replace(bootstrap,/App\.main\(\);/,'if(window.cliProfile) window.cliProfile.app=Date.now(); App.main(window.desktopReady);')
 replace(bootstrap,/var mxIsElectron = [^;]+;/,`var mxIsElectron = false;
 urlParams['dev'] = '0';
 urlParams['pwa'] = '0';
 urlParams['isGoogleFontsEnabled'] = '0';`)
 // Keep the localhost startup order without references to the omitted Electron and dev scripts.
 replace(bootstrap,/\/\/ Changes paths for local development environment[\s\S]*?(?=\/\/ Adds basic error handling)/,`
+if(window.cliProfile) window.cliProfile.bootstrap=Date.now();
 mxscript('js/PreConfig.js', function() {
     mxscript('js/app.min.js', function() {
         mxScriptsLoaded = true;

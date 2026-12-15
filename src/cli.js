@@ -13,6 +13,8 @@ window.transformDiagram = async (ui, job) => {
 }
 
 window.renderCli = async (ui, job) => {
+  const trace = key => { if (window.cliProfile) window.cliProfile[key]=Date.now() }
+  trace("received")
   const {name, data, format, width, height, size = 'diagram', border = 0} = job
   const graph = ui.editor.graph
   const encode = text => new TextEncoder().encode(text)
@@ -68,10 +70,12 @@ window.renderCli = async (ui, job) => {
       if (page !== node) page.replaceChildren(model)
     }
   }
+  trace("parsed")
   graph.fixedGraphBounds = null
   ui.setFileData(mxUtils.getXml(node))
   await window.transformDiagram(ui,job)
   if (job.allLayersBounds) graph.fixedGraphBounds = graph.getAllLayersBounds()
+  trace("model")
   const diagram = () => ui.getFileData(true, null, null, null, true, false, null, null, null, !!job.uncompressed)
   if (format === 'xml') return encode(diagram())
   if (format === 'json') return encode(JSON.stringify(ui.createJsonForExport(true, !!job.embed, false, false), null, 2))
@@ -79,7 +83,9 @@ window.renderCli = async (ui, job) => {
 
   if (graph.mathEnabled) await new Promise(resolve => Editor.loadMath(resolve))
   if (to > from) await new Promise(resolve => ui.prepareOtherPages(resolve))
+  trace("fontsStart")
   await document.fonts.ready
+  trace("fontsDone")
   const theme = job.theme === 'dark' ? 'dark' : 'light'
   if (format === 'pdf') {
     return ui.desktopPdf({from:1, to:to-from+1, crop:job.crop, allLayersBounds:job.allLayersBounds, scale:job.scale ?? 1, border,
@@ -95,6 +101,7 @@ window.renderCli = async (ui, job) => {
       graph.shadowVisible, !!job.embed, job.embedSvgImages, border, false, false, target,
       job.theme || 'auto', size, job.embedSvgFonts !== false, resolve, job.embedSvgMetadata,
       false, false, to > from, null, job.optimizeSvg, false, null, reject))
+    trace("svg")
     if (!width && !height && !(job.embed && job.uncompressed)) return encode(svg)
     const doc = mxUtils.parseXml(svg)
     const root = doc.documentElement

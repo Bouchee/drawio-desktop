@@ -104,6 +104,18 @@ pub struct Options {
     #[arg(long,default_value_t=false,action=clap::ArgAction::Set)]
     mermaid_image: bool,
 }
+pub fn mark(stage: &str) {
+    if std::env::var_os("DRAWIO_PROFILE").is_some() {
+        eprintln!(
+            "@{} {}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros(),
+            stage
+        );
+    }
+}
 fn parse_zoom(raw: &str) -> Result<f64, String> {
     raw.parse::<f64>()
         .ok()
@@ -305,6 +317,7 @@ fn cli_job(window: WebviewWindow, state: tauri::State<Work>) -> Result<serde_jso
     if window.label() != format!("cli-{}", batch.index) {
         return Err("Expired job".into());
     }
+    mark("job");
     let job = batch.queue.front().ok_or("No job")?;
     let mut value = serde_json::to_value(&batch.args.options).map_err(|e| e.to_string())?;
     value["name"] = job
@@ -317,14 +330,17 @@ fn cli_job(window: WebviewWindow, state: tauri::State<Work>) -> Result<serde_jso
     value["data"] = STANDARD
         .encode(fs::read(&job.input).map_err(|e| e.to_string())?)
         .into();
+    mark("read");
     Ok(value)
 }
 fn write(job: &Job, data: String, check: bool) -> io::Result<()> {
+    mark("ipc");
     let bytes = STANDARD.decode(data).map_err(io::Error::other)?;
     if bytes.is_empty() {
         return Err(invalid("Empty export"));
     }
     let mut tmp = tempfile::NamedTempFile::new_in(job.output.parent().unwrap())?;
+    mark("decoded");
     tmp.write_all(&bytes)?;
     tmp.as_file().sync_all()?;
     if identity(&job.output)? != job.existing {
@@ -338,7 +354,17 @@ fn write(job: &Job, data: String, check: bool) -> io::Result<()> {
     Ok(())
 }
 #[tauri::command]
-async fn cli_done(window: WebviewWindow, data: Option<String>, error: Option<String>) {
+async fn cli_done(
+    window: WebviewWindow,
+    data: Option<String>,
+    error: Option<String>,
+    profile: Option<serde_json::Value>,
+) {
+    if let Some(p) = profile {
+        if std::env::var_os("DRAWIO_PROFILE").is_some() {
+            eprintln!("SVG_TIMING {p}");
+        }
+    }
     finish(
         window.app_handle(),
         window.label(),
@@ -362,6 +388,7 @@ fn finish(app: &tauri::AppHandle, label: &str, result: Result<String, String>) {
             batch.failed = true
         }
     }
+    mark("written");
     drop(batch);
     start(app);
     if let Some(w) = app.get_webview_window(label) {
@@ -384,8 +411,15 @@ fn start(app: &tauri::AppHandle) {
     config.visible = false;
     config.focus = false;
     config.label = label.clone();
+    mark("building");
+    let init = if std::env::var_os("DRAWIO_PROFILE").is_some() {
+        "window.desktopCli=true;window.cliProfile={init:Date.now()}"
+    } else {
+        "window.desktopCli=true"
+    };
     let built = tauri::WebviewWindowBuilder::from_config(app, &config)
-        .and_then(|b| b.initialization_script("window.desktopCli=true").build());
+        .and_then(|b| b.initialization_script(init).build());
+    mark("built");
     if let Err(e) = built {
         eprintln!("{e}");
         app.exit(1);
@@ -403,6 +437,7 @@ pub fn run(
     args: Args,
     context: tauri::Context<tauri::Wry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    mark("context");
     let batch = Batch::plan(args)?;
     if batch.queue.is_empty() {
         return Ok(());
