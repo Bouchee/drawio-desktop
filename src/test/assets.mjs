@@ -11,7 +11,7 @@ const required = ['js/app.min.js', 'js/extensions.min.js', 'js/stencils.min.js',
   'math4/es5/drawio-mathjax.min.js', 'resources/dia_zh.txt', 'desktop.js']
 const excluded = ['js/diagramly/ElectronApp.js', 'js/diagramly/DesktopLibrary.js',
   'js/integrate.min.js', 'js/grapheditor/Editor.js', 'mxgraph/src/mxClient.js']
-for (const name of ['menu.js','export.js']) {
+for (const name of ['menu.js','export.js','cli.js','sync.js']) {
   required.push(name)
   if (name === 'export.js') required.push('pdf-lib.min.js','pdf-lib.LICENSE.md')
   const pos = index.indexOf('src="'+name+'"')

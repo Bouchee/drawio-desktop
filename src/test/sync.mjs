@@ -1,0 +1,62 @@
+export async function testSync(ui, invoke) {
+  const check = (ok, step) => { if (!ok) throw new Error('sync: ' + step) }
+  const file = () => ui.getCurrentFile()
+  const graph = ui.editor.graph
+  const cell = id => graph.model.getCell(id)
+  const write = (id, xml) => invoke('write_document', {id, data: btoa(xml)})
+  const external = async (a,b) => {
+    const {id} = await invoke('refresh_document', {id: file().fileHandle.id})
+    const vertex = (key,value,x) => '<mxCell id="'+key+'" value="'+value+'" vertex="1" parent="1">'+
+      '<mxGeometry x="'+x+'" width="80" height="30" as="geometry"/></mxCell>'
+    await write(id, '<mxfile><diagram id="page" name="Main"><mxGraphModel><root>'+
+      '<mxCell id="0"/><mxCell id="1" parent="0"/>'+vertex('a',a,0)+vertex('b',b,150)+
+      '</root></mxGraphModel></diagram></mxfile>')
+    await invoke('release_document',{id})
+  }
+  const paths = await invoke('recent_files')
+  check(paths[0]?.endsWith('/同步.drawio'), 'recent list')
+  if (window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label !== 'main') {
+    check(cell('a')?.value === 'Local' && cell('b')?.value === 'Remote' && !file().isModified(), 'reopened saved merge')
+    await invoke('report',{message:'PASS recent reopen'})
+    return
+  }
+  let rejected = false
+  try { await invoke('open_recent',{path: paths[0]+'.not-registered'}) } catch { rejected = true }
+  check(rejected, 'unknown path refused')
+  const showError = ui.showError
+  let merge, error
+  ui.showError = (title, message, btn, fn, retry, label, callback) => {
+    if (label === '合并更改') merge = callback
+    else error = title+' '+message
+  }
+  try {
+    await external('A','B')
+    await window.desktopMenu('synchronize')
+    check(!error && cell('a')?.value === 'A' && !file().isModified(), 'refresh '+error)
+    graph.model.setValue(cell('a'), 'Local')
+    await external('Conflict','B')
+    await ui.synchronizeCurrentFile()
+    check(merge, 'prompt before conflicting merge')
+    await merge()
+    check(error?.includes('相同图形') && cell('a').value === 'Local', 'overlap refused '+error)
+    error = merge = null
+    await external('A','Remote')
+    await ui.synchronizeCurrentFile()
+    check(merge && cell('a').value === 'Local', 'prompt before merge '+error)
+    rejected = false
+    try { await write(file().fileHandle.id, 'stale') } catch { rejected = true }
+    check(rejected, 'stale save refused')
+    await merge()
+    check(!error && file().isModified() && cell('a').value === 'Local' &&
+      cell('b').value === 'Remote', 'disjoint changes merged '+error)
+    await new Promise(resolve => ui.saveFile(false,resolve))
+    check(!file().isModified(), 'save merged')
+    await window.desktopMenu('recoverBackup')
+    check(!file().fileHandle && file().isModified() && cell('a').value === 'A' &&
+      cell('b').value === 'Remote', 'backup as independent copy '+error)
+    await invoke('open_recent',{path:paths[0]})
+    await invoke('report',{message:'PASS sync'})
+  } finally {
+    ui.showError = showError
+  }
+}

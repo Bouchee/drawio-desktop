@@ -3,6 +3,14 @@
   const report = error => invoke('report', {message: String(error)})
   window.addEventListener('error', e => report(e.message))
   window.addEventListener('unhandledrejection', e => report(e.reason))
+  const pdfName = name => /\.pdf$/i.test(name)
+  const asUrl = blob => new Promise((resolve,reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result)
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
+  let editorUi
   function handle(entry) {
     if (!entry) throw new DOMException('Cancelled', 'AbortError')
     const {id, name} = entry
@@ -19,12 +27,13 @@
         let data
         return {
           async write(value) {
-            const reader = new FileReader()
-            data = await new Promise((resolve,reject) => {
-              reader.onload = () => resolve(reader.result.split(',')[1])
-              reader.onerror = () => reject(reader.error)
-              reader.readAsDataURL(new Blob([value]))
-            })
+            if (pdfName(name) && typeof value === 'string') {
+              if (editorUi.getCurrentFile()?.fileHandle?.id !== id || !/^\s*<(mxfile|mxGraphModel)\b/.test(value)) {
+                throw new Error('请从 PDF 导出窗口保存图纸')
+              }
+              value = await editorUi.desktopPdf({embed:true,xml:value})
+            }
+            data = (await asUrl(new Blob([value]))).split(',')[1]
           },
           async close() { await invoke('write_document', {id, data}) },
           async abort() { data = undefined }
@@ -36,6 +45,17 @@
   window.showSaveFilePicker = async ({suggestedName} = {}) =>
     handle(await invoke('pick',{name:suggestedName || 'Diagram.drawio'}))
   window.desktopReady = ui => {
+    if (window.desktopCli) {
+      const run = async () => {
+        window.installExports(ui)
+        const bytes = await window.renderCli(ui,await invoke('cli_job'))
+        const data = (await asUrl(new Blob([bytes]))).split(',')[1]
+        await invoke('cli_done',{data})
+      }
+      run().catch(e=>invoke('cli_done',{error:String(e?.message || e)}))
+      return
+    }
+    editorUi = ui
     report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
@@ -88,8 +108,9 @@
       }, null, ui.createFileSystemOptions(/\.\w+$/.test(name) ? name : name + ".drawio"))
     }
     ui.saveLocalFile = async (data, filename, mime, encoded) => {
+      let file
       try {
-        const file = await window.showSaveFilePicker({suggestedName:filename})
+        file = await window.showSaveFilePicker({suggestedName:filename})
         const writer = await file.createWritable()
         await writer.write(encoded ? ui.base64ToBlob(data,mime) : data)
         await writer.close()
@@ -97,22 +118,42 @@
       } catch (e) {
         if (e.name !== 'AbortError') ui.handleError({message:String(e)})
         return false
+      } finally {
+        if (file?.id != null) await invoke('release_document',{id:file.id}).catch(report)
       }
     }
-    window.desktopOpen = entry => ui.loadFileSystemEntry(handle(entry))
-    let warned
-    setInterval(async () => {
-      const file = ui.getCurrentFile()
-      const id = file?.fileHandle?.id
-      if (id == null || file.savingFile || warned === id) return
+    window.readDesktopFile = async fileHandle => {
+      const desc = await fileHandle.getFile()
+      const xml = Editor.extractGraphModelFromPdf(await asUrl(desc))
+      if (!xml) throw new Error('该 PDF 未包含可编辑的 draw.io 图纸')
+      return new LocalFile(ui,xml,desc.name,false,fileHandle,desc,true)
+    }
+    window.desktopOpen = async entry => {
+      const source = handle(entry)
+      if (!pdfName(entry.name)) return ui.loadFileSystemEntry(source)
       try {
-        if (!await invoke('changed', {id})) return
-      } catch (error) { report(error) }
-      if (ui.getCurrentFile()?.fileHandle?.id === id && warned !== id) {
-        warned = id
-        ui.showError('磁盘文件已更改或不可用', '请另存为副本，避免覆盖外部修改。', '知道了')
-      }
-    }, 1500)
+        const file = await window.readDesktopFile(source)
+        ui.fileLoaded(file)
+        ui.setMode(App.MODE_DEVICE)
+      } catch (e) { ui.handleError({message:String(e)}) }
+    }
+    const autosave = LocalFile.prototype.isAutosave
+    LocalFile.prototype.isAutosave = function() {
+      if (!pdfName(this.fileHandle?.name)) return autosave.call(this)
+      return !this.invalidFileHandle && !this.inConflictState && localStorage.getItem('desktop.pdfAutosave') === '1'
+    }
+    const optional = LocalFile.prototype.isAutosaveOptional
+    LocalFile.prototype.isAutosaveOptional = function() {
+      return !pdfName(this.fileHandle?.name) && optional.call(this)
+    }
+    ui.desktopPdfAutosave = () => {
+      const enabled = localStorage.getItem('desktop.pdfAutosave') === '1'
+      ui.confirm(enabled ? '关闭 PDF 自动保存？' : '开启 PDF 自动保存？每次保存都会重新生成整份 PDF。', () => {
+        localStorage.setItem('desktop.pdfAutosave',enabled ? '0' : '1')
+        const file = ui.getCurrentFile()
+        if (enabled && pdfName(file?.fileHandle?.name)) file.clearAutosave()
+      })
+    }
     let closing = false
     window.desktopClose = async () => {
       if (closing) return
@@ -150,6 +191,7 @@
     }
     window.installExports(ui)
     window.installMenu(ui)
+    window.installSync(ui,handle)
     invoke('ready').then(([entry, draft]) => {
       if (entry) window.desktopOpen(entry)
       if (draft) {

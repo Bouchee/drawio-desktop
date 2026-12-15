@@ -62,13 +62,41 @@ export async function testExports(ui, invoke) {
     ui.hideDialog()
     await ui.actions.get('exportPdf').funct()
     if (error) throw error
-    const copy = document.querySelector('.desktop-preview input')
+    const [crop, copy] = document.querySelectorAll('.desktop-preview input[type=checkbox]')
     check(!copy.checked, 'PDF must not embed XML by default')
+    const [from, to] = document.querySelectorAll('.desktop-preview input[type=number]')
+    from.value = 2
+    crop.checked = true
+    await from.parentElement.oninput()
+    const [cropped] = document.querySelectorAll('#desktop-print img')
+    check(cropped?.naturalWidth < 200 && cropped.naturalHeight < 100, 'cropped preview')
+    from.value = 1
+    to.value = 2
+    crop.checked = false
+    await to.parentElement.oninput()
     copy.checked = true
     document.querySelector('.desktop-preview .gePrimaryBtn').click()
     const pdf = await output()
     const doc = await PDFLib.PDFDocument.load(await pdf.arrayBuffer())
     check(doc.getPageCount() === 2, 'PDF pagination')
+    const fonts = doc.context.enumerateIndirectObjects().filter(([, obj]) =>
+      obj instanceof PDFLib.PDFDict && obj.get(PDFLib.PDFName.of('Type'))?.toString() === '/Font')
+    check(fonts.length, 'PDF has no text fonts')
+    for (const [, font] of fonts) {
+      const cmap = font.lookup(PDFLib.PDFName.of('ToUnicode'))
+      if (!cmap) continue
+      const text = new TextDecoder().decode(PDFLib.decodePDFRawStream(cmap).decode())
+      check(!/<2f42>/i.test(text), 'Chinese search maps 文 to a radical')
+    }
+    let rejected = false
+    try { await ui.desktopPdf({from:2, to:1}) } catch { rejected = true }
+    check(rejected, 'invalid PDF range accepted')
+    const partial = await ui.desktopPdf({from:2, to:2, crop:true, embed:true})
+    const partDoc = await PDFLib.PDFDocument.load(partial)
+    check(partDoc.getPageCount() === 1 && partDoc.getPage(0).getWidth() < 150, 'PDF range and crop')
+    const partXml = Editor.extractGraphModelFromPdf(await url(new Blob([partial])))
+    check(mxUtils.parseXml(partXml).getElementsByTagName('diagram').length === 1, 'range XML privacy')
+    await invoke('report', {message:'PASS vector PDF fonts '+fonts.length+', page range and crop'})
     const xml = Editor.extractGraphModelFromPdf(await url(pdf))
     check(xml && mxUtils.parseXml(xml).getElementsByTagName('diagram').length === 2, 'PDF XML')
     for (const source of [pngXml, svg.getAttribute('content')]) {

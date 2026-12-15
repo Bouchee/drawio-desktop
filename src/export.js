@@ -3,7 +3,27 @@ window.installExports = ui => {
   const fail = error => ui.handleError({message: error?.message || String(error)})
   invoke('local_fonts').then(fonts => { Editor.localFonts = fonts }).catch(fail)
 
-  async function savePdf(sheets, xml, name) {
+  // CoreGraphics can map a shared PingFang glyph to a Kangxi radical instead of the
+  // source character (e.g. 文 → ⽂). Correct only unambiguous single-code mappings.
+  function restoreSearchText(pdf, svg) {
+    const key = PDFLib.PDFName.of('ToUnicode')
+    for (const [, obj] of pdf.context.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFLib.PDFDict) || !obj.has(key)) continue
+      const stream = obj.lookup(key)
+      if (!(stream instanceof PDFLib.PDFRawStream)) continue
+      const data = PDFLib.decodePDFRawStream(stream).decode()
+      const cmap = new TextDecoder().decode(data)
+      const fixed = cmap.replace(/<([\da-f]+)><\1><(2f[\da-f]{2})>/gi, (mapping, code, hex) => {
+        const radical = String.fromCharCode(parseInt(hex, 16))
+        const text = radical.normalize('NFKC')
+        return text !== radical && !svg.includes(radical) && svg.includes(text)
+          ? '<' + code + '><' + code + '><' + text.charCodeAt(0).toString(16) + '>' : mapping
+      })
+      if (fixed !== cmap) obj.set(key, pdf.context.register(pdf.context.flateStream(fixed)))
+    }
+  }
+
+  async function encodePdf(sheets, xml) {
     if (!window.PDFLib) {
       await new Promise((resolve, reject) => {
         const script = document.createElement('script')
@@ -15,71 +35,103 @@ window.installExports = ui => {
     }
     const pdf = await PDFLib.PDFDocument.create()
     if (xml) pdf.setSubject(encodeURIComponent(xml).replaceAll('(', '%28').replaceAll(')', '%29'))
-    for (const {image, width, height} of sheets) {
-      const png = await pdf.embedPng(image.src)
-      pdf.addPage([width, height]).drawImage(png, {width, height})
+    for (const {svg, width, height, transparent, factor} of sheets) {
+      const bytes = await invoke('capture_pdf', {svg, width, height, transparent})
+      const source = await PDFLib.PDFDocument.load(bytes)
+      restoreSearchText(source, svg)
+      const [page] = await pdf.copyPages(source, [0])
+      // Draw.io uses 100 drawing units per inch. PDF uses 72 points.
+      page.scale(factor * 0.72, factor * 0.72)
+      pdf.addPage(page)
     }
     // Draw.io reads the encoded subject from a PDF 1.7 object stream.
-    const bytes = await pdf.save({useObjectStreams: true})
-    return ui.saveLocalFile(bytes, name + (xml ? '.drawio.pdf' : '.pdf'), 'application/pdf', false)
+    return pdf.save({useObjectStreams: true})
   }
 
-  async function render(graph, title) {
+  async function render(graph, title, options) {
+    const {crop, scale = 1, border = 0, transparent = false, theme = 'light'} = options
+    if (graph.hasPendingOutlines()) await new Promise(resolve => graph.waitForOutlines(resolve, 10000))
+    const background = transparent ? null : graph.background && graph.background !== 'none'
+      ? graph.background : theme === 'dark' ? '#121212' : '#ffffff'
+    const root = graph.getSvg(background, 1, crop ? border : 0, false, null, true,
+      null, null, null, graph.shadowVisible, null, theme, crop ? 'diagram' : 'page')
+    if (graph.mathEnabled) ui.editor.addMathCss(root)
+    await new Promise(resolve => ui.editor.convertImages(root, resolve))
+    const width = crop ? parseInt(root.getAttribute('width')) : Math.round(graph.pageFormat.width * graph.pageScale)
+    const height = crop ? parseInt(root.getAttribute('height')) : Math.round(graph.pageFormat.height * graph.pageScale)
     const bounds = graph.view.getBackgroundPageBounds()
-    const width = graph.pageFormat.width * graph.pageScale
-    const height = graph.pageFormat.height * graph.pageScale
-    const cols = Math.round(bounds.width / graph.view.scale / width)
-    const rows = Math.round(bounds.height / graph.view.scale / height)
-    // Draw.io uses 100 units per inch. Limit memory when a sheet spans multiple pages.
-    const scale = Math.min(2, Math.sqrt(16000000 / (cols * rows * width * height)))
-    if (!(scale > 0) || cols < 1 || rows < 1 || cols * rows > 500) {
-      throw new Error(mxResources.get('drawingTooLarge'))
-    }
-    const canvas = await new Promise((resolve, reject) => {
-      ui.editor.exportToCanvas(resolve, null, {}, '#ffffff', reject, false, true, scale,
-        false, graph.shadowVisible, null, graph, 0, true, false, 'light', 'page')
-    })
-    const tile = document.createElement('canvas')
-    tile.width = Math.round(canvas.width / cols)
-    tile.height = Math.round(canvas.height / rows)
+    const cols = crop ? 1 : Math.round(bounds.width / graph.view.scale / width)
+    const rows = crop ? 1 : Math.round(bounds.height / graph.view.scale / height)
+    const factor = options.width || options.height
+      ? Math.min(options.width ? options.width / width : Infinity, options.height ? options.height / height : Infinity)
+      : scale
+    if (!Number.isFinite(factor) || factor <= 0 || !(width > 0 && height > 0) ||
+        cols < 1 || rows < 1 || cols * rows > 500) throw new Error(mxResources.get('drawingTooLarge'))
     const sheets = []
-    try {
-      for (let y = 0; y < rows; y++) {
-        for (let x = 0; x < cols; x++) {
-          const w = canvas.width / cols
-          const h = canvas.height / rows
-          tile.getContext('2d').drawImage(canvas, x*w, y*h, w, h, 0, 0, tile.width, tile.height)
-          const image = new Image()
-          image.alt = title
-          image.src = tile.toDataURL('image/png')
-          await image.decode()
-          sheets.push({image, width: width * 0.72, height: height * 0.72})
-        }
+    root.setAttribute('width', width)
+    root.setAttribute('height', height)
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        root.setAttribute('viewBox', [x * width, y * height, width, height].join(' '))
+        sheets.push({title, svg:mxUtils.getXml(root), width, height, factor, transparent})
       }
-    } finally {
-      canvas.width = tile.width = 0
     }
     return sheets
   }
 
+  // Freeze XML before asynchronous rendering so editing during autosave can't mix revisions.
+  async function prepare(options) {
+    let xml = options.xml || ui.getFileData(true)
+    const node = mxUtils.parseXml(xml).documentElement
+    const tabs = ui.getPagesForNode(node)
+    const {from = 1, to = tabs.length} = options
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to || to > tabs.length) {
+      throw new Error(mxResources.get('pages') + ': 1–' + tabs.length)
+    }
+    if (from !== 1 || to !== tabs.length) {
+      tabs.forEach((tab, index) => {
+        if (index < from - 1 || index >= to) tab.node.remove()
+      })
+      node.removeAttribute('pages')
+      xml = mxUtils.getXml(node)
+    }
+    const sheets = []
+    for (let i = from - 1; i < to; i++) {
+      const tab = tabs[i]
+      ui.updatePageRoot(tab)
+      if (tab.viewState?.mathEnabled) await new Promise(resolve => Editor.loadMath(resolve))
+      const graph = ui.createPageGraph(tab, i)
+      try {
+        sheets.push(...await render(graph, tab.getName(), options))
+      } finally {
+        graph.container.remove()
+      }
+    }
+    return {sheets, xml}
+  }
+
+  ui.desktopPdf = async (options = {}) => {
+    const {sheets, xml} = await prepare(options)
+    return encodePdf(sheets, options.embed ? xml : null)
+  }
+
   async function preview(pdf) {
-    const graph = ui.editor.graph
-    graph.stopEditing(false)
-    const xml = pdf ? ui.getFileData(true) : null
+    ui.editor.graph.stopEditing(false)
+    const xml = ui.getFileData(true)
     const name = ui.getBaseFilename(true)
     const panel = document.createElement('div')
     panel.className = 'desktop-preview'
     const pages = document.createElement('div')
-    pages.style.cssText = 'height:55vh;overflow:auto;background:#80808022;text-align:center'
-    pages.textContent = mxResources.get('exporting')
+    pages.style.cssText = 'height:50vh;overflow:auto;background:#80808022;text-align:center'
     const print = document.createElement('div')
     print.id = 'desktop-print'
     const css = document.createElement('style')
     css.textContent = `
       #desktop-print { display:none }
       .desktop-preview figure { margin:12px }
-      .desktop-preview img { max-width:100%;max-height:48vh;box-shadow:0 1px 6px #0003 }
+      .desktop-preview img { max-width:100%;max-height:43vh;box-shadow:0 1px 6px #0003 }
       .desktop-preview figcaption { margin:6px }
+      .desktop-preview input[type=number] { width:60px;margin:0 8px }
       @media print {
         html, body { height:auto!important;overflow:visible!important;margin:0!important }
         body > :not(#desktop-print) { display:none!important }
@@ -95,58 +147,86 @@ window.installExports = ui => {
     buttons.style.cssText = 'text-align:right;margin-top:12px'
     const cancel = mxUtils.button(mxResources.get('cancel'), () => ui.hideDialog())
     cancel.className = 'geBtn'
-    const sheets = []
+    const controls = document.createElement('div')
+    controls.style.marginBottom = '12px'
+    const count = ui.pages?.length || 1
+    function pageNumber(value, title) {
+      const field = document.createElement('input')
+      field.type = 'number'
+      field.required = true
+      field.min = 1
+      field.max = count
+      field.value = value
+      field.setAttribute('aria-label', title)
+      return field
+    }
+    const from = pageNumber(1, mxResources.get('pages'))
+    const to = pageNumber(count, mxResources.get('to'))
+    const crop = document.createElement('input')
+    crop.type = 'checkbox'
+    const cropLabel = document.createElement('label')
+    cropLabel.append(crop, mxResources.get('crop'))
+    controls.append(mxResources.get('pages'), from, '–', to, cropLabel)
+    let output, revision = 0
     const submit = mxUtils.button(pdf ? mxResources.get('export') + ' PDF' : mxResources.get('print'), async () => {
+      if (submit.disabled || !output) return
       submit.disabled = true
+      for (const field of [from, to, crop, copy]) field.disabled = true
       try {
         if (pdf) {
-          const saved = await savePdf(sheets, copy.checked ? xml : null, name)
+          const bytes = await encodePdf(output.sheets, copy.checked ? output.xml : null)
+          if (!panel.isConnected) return
+          const saved = await ui.saveLocalFile(bytes, name + (copy.checked ? '.drawio.pdf' : '.pdf'), 'application/pdf', false)
           if (saved && panel.isConnected) ui.hideDialog()
         } else {
           await invoke('print_preview')
         }
       } catch (e) { fail(e) }
-      finally { submit.disabled = false }
+      finally {
+        submit.disabled = false
+        for (const field of [from, to, crop, copy]) field.disabled = false
+      }
     })
     submit.className = 'geBtn gePrimaryBtn'
-    submit.disabled = true
     if (pdf) buttons.append(label)
     buttons.append(cancel, submit)
-    panel.append(css, pages, buttons)
-    ui.showDialog(panel, Math.min(680, innerWidth - 80), Math.round(innerHeight * 0.55) + 70,
+    panel.append(css, controls, pages, buttons)
+    ui.showDialog(panel, Math.min(680, innerWidth - 80), Math.round(innerHeight * 0.5) + 116,
       true, true, () => print.remove())
     document.body.append(print)
-    try {
-      const tabs = ui.pages?.length ? ui.pages : [ui.currentPage]
-      await new Promise(resolve => ui.prepareOtherPages(resolve))
-      if (graph.mathEnabled) await new Promise(resolve => Editor.loadMath(resolve))
-      for (const [i, tab] of tabs.entries()) {
-        if (!panel.isConnected) return
-        const current = tab === ui.currentPage
-        const page = current ? graph : ui.createPageGraph(tab, i)
-        try {
-          sheets.push(...await render(page, tab?.getName() || name))
-        } finally {
-          if (!current) page.container.remove()
-        }
-      }
-      if (!panel.isConnected) return
-      pages.textContent = ''
-      sheets.forEach(({image}, index) => {
-        const figure = document.createElement('figure')
-        const caption = document.createElement('figcaption')
-        caption.textContent = image.alt + ' · ' + (index + 1) + ' / ' + sheets.length
-        figure.append(image, caption)
-        pages.append(figure)
-        print.append(image.cloneNode())
-      })
-      submit.disabled = false
-    } catch (e) {
-      if (panel.isConnected) {
-        ui.hideDialog()
-        fail(e)
+    async function refresh() {
+      const current = ++revision
+      submit.disabled = true
+      output = null
+      pages.textContent = mxResources.get('exporting')
+      print.replaceChildren()
+      try {
+        const result = await prepare({xml, from:from.valueAsNumber, to:to.valueAsNumber, crop:crop.checked})
+        if (current !== revision || !panel.isConnected) return
+        pages.textContent = ''
+        const images = result.sheets.map(({svg, title}, index) => {
+          const image = new Image()
+          image.alt = title
+          image.src = Editor.createSvgDataUri(svg)
+          const figure = document.createElement('figure')
+          const caption = document.createElement('figcaption')
+          caption.textContent = title + ' · ' + (index + 1) + ' / ' + result.sheets.length
+          figure.append(image, caption)
+          pages.append(figure)
+          const printable = image.cloneNode()
+          print.append(printable)
+          return printable.decode()
+        })
+        await Promise.all(images)
+        if (current !== revision || !panel.isConnected) return
+        output = result
+        submit.disabled = false
+      } catch (e) {
+        if (current === revision) pages.textContent = e.message || String(e)
       }
     }
+    controls.oninput = refresh
+    await refresh()
   }
 
   ui.actions.get('exportPdf').funct = () => preview(true).catch(fail)

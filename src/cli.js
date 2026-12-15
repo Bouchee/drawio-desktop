@@ -1,0 +1,118 @@
+window.renderCli = async (ui, job) => {
+  const {name, data, format, width, height, size = 'diagram', border = 0} = job
+  const graph = ui.editor.graph
+  const encode = text => new TextEncoder().encode(text)
+  const decode = base64 => Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+
+  async function readDiagram() {
+    if (/\.png$/i.test(name)) return ui.extractGraphModelFromPng('data:image/png;base64,' + data)
+    if (/\.pdf$/i.test(name)) return Editor.extractGraphModelFromPdf('data:application/pdf;base64,' + data)
+    if (EditorUi.isVisioFilename(name)) {
+      const file = new File([decode(data)], name)
+      return new Promise((resolve, reject) => ui.importVisio(file, resolve, reject, name))
+    }
+    const text = new TextDecoder('utf-8', {fatal:true}).decode(decode(data))
+    if (/\.(mmd|mermaid)$/i.test(name)) {
+      const xml = await new Promise((resolve, reject) => {
+        if (job.mermaidImage) ui.parseMermaidImage(text, resolve, reject)
+        else ui.parseMermaidDiagram(text, null, resolve, reject)
+      })
+      return ui.createMermaidPageXml(xml)
+    }
+    if (/\.csv$/i.test(name)) {
+      // CSV inserts into the open graph, so clear the previous batch item first.
+      ui.setFileData('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
+      await new Promise((resolve, reject) => ui.importCsv(text, resolve, graph, true, {error:reject}))
+      if (!graph.getChildVertices(graph.getDefaultParent()).length) throw Error('Empty CSV diagram')
+      return mxUtils.getXml(ui.editor.getGraphXml())
+    }
+    return text
+  }
+
+  const input = await readDiagram()
+  const node = input && Editor.extractGraphModel(mxUtils.parseXml(input).documentElement, true)
+  if (!node) throw Error('Missing draw.io diagram in ' + name)
+  const pages = node.nodeName === 'mxfile' ? Array.from(node.getElementsByTagName('diagram')) : [node]
+  const from = job.from ?? 1
+  const to = job.to ?? (job.allPages || (format === 'xml' && job.from == null) ? pages.length : from)
+  if (from < 1 || from > to || to > pages.length) throw Error('Page out of range: ' + from + '..' + to)
+  if (to > from && ['png','jpg','jpeg'].includes(format)) throw Error('Select one page for raster output')
+  const layers = job.layers ? job.layers.split(',').map(Number) : null
+  for (const [i,page] of pages.entries()) {
+    if (i < from - 1 || i >= to) {
+      page.remove()
+      node.removeAttribute('pages')
+    } else if (layers) {
+      const model = page === node ? page : Editor.parseDiagramNode(page)
+      const root = model.querySelector('root')
+      const cells = Array.from(root.children, c => c.nodeName === 'mxCell' ? c : c.querySelector('mxCell'))
+      const rows = cells.filter(c => c?.getAttribute('parent') === cells[0].getAttribute('id'))
+      if (layers.some(n => !Number.isInteger(n) || n < 0 || n >= rows.length)) {
+        throw Error('Layer out of range on page ' + (i+1))
+      }
+      rows.forEach((row,n) => row.setAttribute('visible', layers.includes(n) ? '1' : '0'))
+      if (page !== node) page.replaceChildren(model)
+    }
+  }
+  ui.setFileData(mxUtils.getXml(node))
+  const diagram = () => ui.getFileData(true, null, null, null, true, false, null, null, null, !!job.uncompressed)
+  if (format === 'xml') return encode(diagram())
+  if (format === 'json') return encode(JSON.stringify(ui.createJsonForExport(true, !!job.embed, false, false), null, 2))
+  if (format === 'html') return encode(ui.getHtml2(diagram(), graph, name))
+
+  if (graph.mathEnabled) await new Promise(resolve => Editor.loadMath(resolve))
+  if (to > from) await new Promise(resolve => ui.prepareOtherPages(resolve))
+  await document.fonts.ready
+  const theme = job.theme === 'dark' ? 'dark' : 'light'
+  if (format === 'pdf') {
+    return ui.desktopPdf({from:1, to:to-from+1, crop:job.crop, scale:job.scale ?? 1, border,
+      width, height, transparent:job.transparent, theme, embed:job.embed, xml:job.embed ? diagram() : null})
+  }
+
+  // Fit to the smaller requested dimension without changing the aspect ratio.
+  const fit = (w,h) => Math.min(width ? width/w : Infinity, height ? height/h : Infinity)
+  const scale = width || height ? 1 : job.scale ?? 1
+  if (format === 'svg') {
+    const target = {'new-win':'blank','same-win':'self'}[job.svgLinksTarget]
+    const svg = await new Promise((resolve, reject) => ui.exportSvg(scale, !!job.transparent, true,
+      graph.shadowVisible, !!job.embed, job.embedSvgImages, border, false, false, target,
+      job.theme || 'auto', size, job.embedSvgFonts !== false, resolve, job.embedSvgMetadata,
+      false, false, to > from, null, job.optimizeSvg, false, null, reject))
+    if (!width && !height && !(job.embed && job.uncompressed)) return encode(svg)
+    const doc = mxUtils.parseXml(svg)
+    const root = doc.documentElement
+    if (root.nodeName !== 'svg') throw Error('Invalid SVG output')
+    if (width || height) {
+      const w = parseFloat(root.getAttribute('width'))
+      const h = parseFloat(root.getAttribute('height'))
+      const factor = fit(w,h)
+      root.setAttribute('width', Math.max(1, Math.round(w*factor)) + 'px')
+      root.setAttribute('height', Math.max(1, Math.round(h*factor)) + 'px')
+    }
+    if (job.embed && job.uncompressed) root.setAttribute('content', diagram())
+    return encode(mxUtils.getXml(doc))
+  }
+  if (!['png','jpg','jpeg'].includes(format)) throw Error('Unsupported format: ' + format)
+  const png = format === 'png'
+  let rasterScale = scale
+  if (width || height) {
+    const svg = graph.getSvg(null, null, border, false, null, true, null, null,
+      null, graph.shadowVisible, null, theme, size)
+    // exportToCanvas rounds up. Avoid a spurious pixel when 255/122 * 122 exceeds 255.
+    rasterScale = fit(parseInt(svg.getAttribute('width')), parseInt(svg.getAttribute('height'))) * (1 - Number.EPSILON)
+  }
+  const canvas = await new Promise((resolve, reject) => ui.editor.exportToCanvas(resolve, null,
+    {}, null, reject, false, true, rasterScale, png && !!job.transparent, graph.shadowVisible,
+    null, graph, border, false, false, theme, size))
+  try {
+    if ((width || height) && canvas.width !== width && canvas.height !== height) {
+      throw Error('Requested image dimensions exceed the canvas limit')
+    }
+    const url = png ? ui.createImageDataUri(canvas, job.embed ? diagram() : null, 'png')
+      : canvas.toDataURL('image/jpeg', (job.quality ?? 90) / 100)
+    if (!url.startsWith(png ? 'data:image/png;' : 'data:image/jpeg;')) throw Error('Invalid image output')
+    return decode(url.split(',')[1])
+  } finally {
+    canvas.width = 0
+  }
+}

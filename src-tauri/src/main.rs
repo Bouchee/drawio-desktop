@@ -1,17 +1,19 @@
+mod cli;
+use clap::Parser;
 mod draft;
 mod export;
 mod menu;
-use base64::{engine::general_purpose::STANDARD, Engine};
+mod sync;
+use sync::Document;
+
 use draft::{Draft, Snapshot};
 use serde::Serialize;
 use std::collections::HashMap;
+#[cfg(test)]
+use std::{fs, time::UNIX_EPOCH};
 use std::{
-    fs,
-    io::{self, Write},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, State, WebviewWindow};
 
@@ -19,10 +21,6 @@ use tauri::{Manager, State, WebviewWindow};
 struct Entry {
     id: usize,
     name: String,
-}
-struct Document {
-    path: PathBuf,
-    stamp: Option<Version>,
 }
 #[derive(Default)]
 struct Files {
@@ -48,77 +46,6 @@ fn drafts(app: &tauri::AppHandle) -> PathBuf {
     app.path().app_data_dir().expect("app data").join("drafts")
 }
 
-#[derive(PartialEq)]
-struct Version {
-    modified: SystemTime,
-    inode: u64,
-    length: u64,
-    changed: (i64, i64),
-}
-fn stamp(path: &Path) -> io::Result<Option<Version>> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(Some(Version {
-            modified: meta.modified()?,
-            inode: meta.ino(),
-            length: meta.len(),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-        })),
-        Ok(_) => Err(io::Error::other("Expected a regular file")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-impl Files {
-    fn register(&mut self, path: PathBuf) -> Result<Entry, String> {
-        let modified = stamp(&path).map_err(|e| e.to_string())?;
-        let name = path
-            .file_name()
-            .ok_or("Missing filename")?
-            .to_string_lossy()
-            .into_owned();
-        let id = self.docs.len();
-        self.docs.push(Document {
-            path,
-            stamp: modified,
-        });
-        Ok(Entry { id, name })
-    }
-}
-impl Document {
-    fn save(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let mut tmp = tempfile::NamedTempFile::new_in(
-            self.path.parent().ok_or(io::ErrorKind::InvalidInput)?,
-        )?;
-        tmp.write_all(bytes)?;
-        if self.stamp.is_some() {
-            tmp.as_file()
-                .set_permissions(fs::metadata(&self.path)?.permissions())?;
-        }
-        tmp.as_file().sync_all()?;
-        if stamp(&self.path)? != self.stamp {
-            return Err(io::Error::other("File changed on disk. Use Save As."));
-        }
-        if self.stamp.is_some() {
-            let backup = self.path.with_file_name(format!(
-                ".{}.bkp",
-                self.path.file_name().unwrap().to_string_lossy()
-            ));
-            stamp(&backup)?;
-            let mut previous = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
-            io::copy(&mut fs::File::open(&self.path)?, &mut previous)?;
-            previous.as_file().sync_all()?;
-            if stamp(&self.path)? != self.stamp {
-                return Err(io::Error::other("File changed during backup. Use Save As."));
-            }
-            previous.persist(backup)?;
-            tmp.persist(&self.path)?;
-        } else {
-            tmp.persist_noclobber(&self.path)?;
-        }
-        self.stamp = stamp(&self.path)?;
-        Ok(())
-    }
-}
 #[tauri::command]
 async fn pick(
     name: Option<String>,
@@ -138,51 +65,6 @@ async fn pick(
     selected
         .map(|file| editor(&mut store.lock().unwrap(), &window)?.register(file.path().to_owned()))
         .transpose()
-}
-#[tauri::command]
-fn read_document(
-    id: usize,
-    window: WebviewWindow,
-    store: State<Store>,
-) -> Result<serde_json::Value, String> {
-    let mut map = store.lock().unwrap();
-    let files = editor(&mut map, &window)?;
-    let doc = files.docs.get(id).ok_or("Unknown document")?;
-    let current = stamp(&doc.path).map_err(|e| e.to_string())?;
-    let data = if current.is_none() && doc.stamp.is_none() {
-        vec![]
-    } else {
-        fs::read(&doc.path).map_err(|e| e.to_string())?
-    };
-    let modified = current
-        .map(|v| v.modified)
-        .unwrap_or(UNIX_EPOCH)
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    Ok(serde_json::json!({"modified":modified,"data":STANDARD.encode(data)}))
-}
-#[tauri::command]
-fn write_document(
-    id: usize,
-    data: String,
-    window: WebviewWindow,
-    store: State<Store>,
-) -> Result<(), String> {
-    let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
-    editor(&mut store.lock().unwrap(), &window)?
-        .docs
-        .get_mut(id)
-        .ok_or("Unknown document")?
-        .save(&bytes)
-        .map_err(|e| e.to_string())
-}
-#[tauri::command]
-fn changed(id: usize, window: WebviewWindow, store: State<Store>) -> Result<bool, String> {
-    let mut map = store.lock().unwrap();
-    let files = editor(&mut map, &window)?;
-    let doc = files.docs.get(id).ok_or("Unknown document")?;
-    Ok(stamp(&doc.path).map_err(|e| e.to_string())? != doc.stamp)
 }
 #[tauri::command]
 fn ready(
@@ -295,16 +177,22 @@ async fn open_window(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 fn main() {
+    let args = cli::Args::parse_from(
+        std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")),
+    );
+    if args.export {
+        if let Err(e) = cli::run(args) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     tauri::Builder::default()
         .menu(menu::build)
         .on_menu_event(menu::dispatch)
         .manage(Store::default())
-        .setup(|app| {
-            for path in std::env::args_os()
-                .skip(1)
-                .map(PathBuf::from)
-                .filter(|p| p.is_file())
-            {
+        .setup(move |app| {
+            for path in args.inputs.into_iter().filter(|p| p.is_file()) {
                 if let Err(e) = open_editor(app.handle(), Some(path), None) {
                     eprintln!("{e}")
                 }
@@ -334,9 +222,16 @@ fn main() {
             #[cfg(debug_assertions)]
             menu::test_clipboard,
             pick,
-            read_document,
-            write_document,
-            changed,
+            export::capture_pdf,
+            sync::read_document,
+            sync::write_document,
+            sync::changed,
+            sync::refresh_document,
+            sync::recent_files,
+            sync::open_recent,
+            sync::clear_recent,
+            sync::backup_document,
+            sync::release_document,
             ready,
             report,
             set_title,

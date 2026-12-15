@@ -1,3 +1,4 @@
+import {testSync} from './sync.mjs'
 import {testExports} from './export.mjs'
 import {testMenu} from './menu.mjs'
 import {readdirSync,mkdtempSync,writeFileSync,readFileSync,appendFileSync,rmSync} from 'node:fs'
@@ -14,11 +15,31 @@ try {
   const bridge = web+'/desktop.js'
   writeFileSync(bridge,readFileSync(bridge,'utf8').replace('const invoke = window.__TAURI__.core.invoke',
     "const invoke = (cmd,data) => cmd === 'close_choice' ? window.testChoice : window.__TAURI__.core.invoke(cmd,data)"))
-  appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+')')
+  appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+','+testSync.toString()+')')
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({build:{frontendDist:web}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
   assert.equal(build.status,0)
   if (!process.argv.includes('--windows')) {
+    const binary='src-tauri/target/smoke/drawio-tauri'
+    function checkRun(args,pattern) {
+      const result=spawnSync(binary,args,{encoding:'utf8',timeout:45000})
+      console.log(result.stderr)
+      assert.equal(result.status,0)
+      assert.match(result.stderr,pattern)
+      return result.stderr
+    }
+    const sync=dir+'/同步.drawio'
+    writeFileSync(sync,readFileSync(file))
+    assert.match(checkRun([sync],/PASS sync/),/PASS recent reopen/)
+    const pdf=dir+'/编辑.drawio.pdf'
+    const xml=dir+'/编辑.drawio'
+    writeFileSync(xml,readFileSync(file,'utf8').replace('</root>','<mxCell id="2" value="PDF test" vertex="1" parent="1"><mxGeometry x="50" y="50" width="90" height="40" as="geometry"/></mxCell></root>'))
+    checkRun(['-xe','-o',pdf,xml],/^/)
+    const beforePdf=readFileSync(pdf)
+    checkRun([pdf],/PASS PDF save/)
+    assert.deepEqual(readFileSync(dir+'/.编辑.drawio.pdf.bkp'),beforePdf)
+    assert.equal(readFileSync(pdf).subarray(0,5).toString(),'%PDF-')
+    checkRun([pdf],/PASS PDF reopened/)
     const discard=dir+'/放弃.drawio'
     const original=readFileSync(file)
     writeFileSync(discard,original)
@@ -88,10 +109,11 @@ try {
   assert.equal(readFileSync(source,'utf8'),initial)
 } finally {rmSync(dir,{recursive:true,force:true})}
 
-function test(testExports,testMenu) {
+function test(testExports,testMenu,testSync) {
   const ready=window.desktopReady
   window.desktopReady=ui=>{
     ready(ui)
+    if(window.desktopCli) return
     const invoke=window.__TAURI__.core.invoke
     setTimeout(async()=>{
       const f=ui.getCurrentFile()
@@ -99,6 +121,25 @@ function test(testExports,testMenu) {
       await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
       const graph=ui.editor.graph
       const parent=graph.getDefaultParent()
+      if(f?.fileHandle?.name==='同步.drawio'){
+        ui.editor.autosave=false
+        try { await testSync(ui,invoke) }
+        catch(e) { await invoke('report',{message:'FAIL '+String(e)+' '+e.stack}) }
+        await invoke('snapshot',{data:null})
+        await invoke('close_editor')
+        return
+      }
+      if(f?.fileHandle?.name==='编辑.drawio.pdf'){
+        if(graph.getChildVertices(parent).some(c=>c.value==='saved in place')) {
+          await invoke('report',{message:'PASS PDF reopened'})
+        } else {
+          graph.insertVertex(parent,null,'saved in place',60,130,140,60)
+          await new Promise(resolve=>ui.saveFile(false,resolve))
+          if(!f.isModified() && ui.getCurrentFile()===f) await invoke('report',{message:'PASS PDF save'})
+        }
+        await invoke('close_editor')
+        return
+      }
       if(f?.fileHandle?.name==='放弃.drawio'){
         ui.editor.autosave=true
         graph.insertVertex(parent,null,'discard me',40,40,140,70)

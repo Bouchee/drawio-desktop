@@ -1,0 +1,392 @@
+use super::{drafts, editor, open_editor, Entry, Files, Store};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{
+    fs,
+    io::{self, Write},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+
+pub(crate) struct Document {
+    path: PathBuf,
+    stamp: Option<Version>,
+    baseline: Option<Vec<u8>>,
+    // Keep the File API descriptor stable across metadata-only cloud replacements.
+    modified: u64,
+    backup: bool,
+    listed: bool,
+    released: bool,
+}
+
+#[derive(PartialEq)]
+struct Version {
+    modified: SystemTime,
+    inode: u64,
+    length: u64,
+    changed: (i64, i64),
+}
+fn stamp(path: &Path) -> io::Result<Option<Version>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(Version {
+            modified: meta.modified()?,
+            inode: meta.ino(),
+            length: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })),
+        Ok(_) => Err(io::Error::other("Expected a regular file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn snapshot(path: &Path) -> io::Result<(Option<Version>, Option<Vec<u8>>)> {
+    let version = stamp(path)?;
+    let bytes = if version.is_some() {
+        Some(fs::read(path)?)
+    } else {
+        None
+    };
+    if stamp(path)? != version {
+        return Err(io::Error::other("File changed while reading. Retry."));
+    }
+    Ok((version, bytes))
+}
+
+fn modified(version: &Option<Version>) -> u64 {
+    version
+        .as_ref()
+        .map(|v| v.modified)
+        .unwrap_or(UNIX_EPOCH)
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+impl Files {
+    pub(crate) fn register(&mut self, path: PathBuf) -> Result<Entry, String> {
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let (stamp, baseline) = snapshot(&path).map_err(|e| e.to_string())?;
+        let name = path
+            .file_name()
+            .ok_or("Missing filename")?
+            .to_string_lossy()
+            .into_owned();
+        let id = self.docs.len();
+        self.docs.push(Document {
+            path,
+            modified: modified(&stamp),
+            stamp,
+            baseline,
+            backup: false,
+            listed: false,
+            released: false,
+        });
+        Ok(Entry { id, name })
+    }
+
+    fn document(&mut self, id: usize) -> Result<&mut Document, String> {
+        self.docs
+            .get_mut(id)
+            .filter(|d| !d.released)
+            .ok_or_else(|| "Unknown document".into())
+    }
+
+    fn reopen(&mut self, id: usize, backup: bool) -> Result<Entry, String> {
+        let doc = self.document(id)?;
+        if doc.backup {
+            return Err("Backup is read-only".into());
+        }
+        let path = if backup {
+            doc.backup_path()
+        } else {
+            doc.path.clone()
+        };
+        let name = doc.path.file_name().unwrap().to_string_lossy().into_owned();
+        let entry = self.register(path)?;
+        let fresh = &mut self.docs[entry.id];
+        if fresh.stamp.is_none() {
+            self.docs.pop();
+            return Err(if backup {
+                "没有可恢复的备份"
+            } else {
+                "磁盘文件已移走"
+            }
+            .into());
+        }
+        fresh.backup = backup;
+        fresh.listed = true;
+        Ok(Entry { id: entry.id, name })
+    }
+}
+
+impl Document {
+    fn backup_path(&self) -> PathBuf {
+        let mut name = std::ffi::OsString::from(".");
+        name.push(self.path.file_name().unwrap());
+        name.push(".bkp");
+        self.path.with_file_name(name)
+    }
+
+    fn changed(&mut self) -> io::Result<bool> {
+        if stamp(&self.path)? == self.stamp {
+            return Ok(false);
+        }
+        let (stamp, bytes) = snapshot(&self.path)?;
+        if bytes != self.baseline {
+            return Ok(true);
+        }
+        self.stamp = stamp;
+        Ok(false)
+    }
+
+    pub(crate) fn save(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.backup {
+            return Err(io::Error::other("Backup is read-only"));
+        }
+        let dir = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(bytes)?;
+        let (version, contents) = snapshot(&self.path)?;
+        if contents != self.baseline {
+            return Err(io::Error::other(
+                "File changed on disk. Synchronize or use Save As.",
+            ));
+        }
+        if let Some(contents) = contents {
+            let backup = self.backup_path();
+            stamp(&backup)?;
+            let mut previous = tempfile::NamedTempFile::new_in(dir)?;
+            previous.write_all(&contents)?;
+            previous.as_file().sync_all()?;
+            tmp.as_file()
+                .set_permissions(fs::metadata(&self.path)?.permissions())?;
+            tmp.as_file().sync_all()?;
+            if stamp(&self.path)? != version {
+                return Err(io::Error::other("File changed during backup. Use Save As."));
+            }
+            previous.persist(backup)?;
+            if stamp(&self.path)? != version {
+                return Err(io::Error::other(
+                    "File changed before replacement. Use Save As.",
+                ));
+            }
+            tmp.persist(&self.path)?;
+        } else {
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(&self.path)?;
+        }
+        self.baseline = Some(bytes.to_owned());
+        self.stamp = stamp(&self.path)?;
+        self.modified = modified(&self.stamp);
+        Ok(())
+    }
+}
+
+fn recent_path(app: &AppHandle) -> PathBuf {
+    drafts(app).with_file_name("recent.json")
+}
+fn load_recent(path: &Path) -> io::Result<Vec<PathBuf>> {
+    if stamp(path)?.is_none() {
+        return Ok(vec![]);
+    }
+    Ok(serde_json::from_reader(fs::File::open(path)?)?)
+}
+fn update_recent(path: &Path, entry: Option<&Path>) -> io::Result<()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    let Some(entry) = entry else {
+        if stamp(path)?.is_some() {
+            fs::remove_file(path)?;
+        }
+        return Ok(());
+    };
+    let mut list = load_recent(path)?;
+    list.retain(|p| p != entry);
+    list.insert(0, entry.to_path_buf());
+    list.truncate(12);
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, &list)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    Ok(())
+}
+fn remember(window: &WebviewWindow, doc: &mut Document) {
+    if doc.backup || doc.listed || doc.baseline.is_none() || window.label() == "cli" {
+        return;
+    }
+    let path = &doc.path;
+    if !matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("drawio" | "xml" | "png" | "svg" | "pdf")
+    ) {
+        return;
+    }
+    if let Err(error) = update_recent(&recent_path(window.app_handle()), Some(path)) {
+        eprintln!("Recent files: {error}");
+    } else {
+        doc.listed = true;
+    }
+}
+
+#[tauri::command]
+pub(crate) fn recent_files(app: AppHandle) -> Result<Vec<PathBuf>, String> {
+    load_recent(&recent_path(&app)).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub(crate) fn clear_recent(app: AppHandle) -> Result<(), String> {
+    update_recent(&recent_path(&app), None).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub(crate) async fn open_recent(app: AppHandle, path: PathBuf) -> Result<(), String> {
+    if !load_recent(&recent_path(&app))
+        .map_err(|e| e.to_string())?
+        .contains(&path)
+        || stamp(&path).map_err(|e| e.to_string())?.is_none()
+    {
+        return Err("最近文件已移走或从列表中清除".into());
+    }
+    open_editor(&app, Some(path), None)
+}
+
+#[tauri::command]
+pub(crate) fn read_document(
+    id: usize,
+    window: WebviewWindow,
+    store: State<Store>,
+) -> Result<serde_json::Value, String> {
+    let mut map = store.lock().unwrap();
+    let doc = editor(&mut map, &window)?.document(id)?;
+    remember(&window, doc);
+    // Each handle reads its own snapshot. Only explicit refresh can adopt external edits.
+    Ok(
+        serde_json::json!({"modified":doc.modified,"data":STANDARD.encode(doc.baseline.as_deref().unwrap_or_default())}),
+    )
+}
+#[tauri::command]
+pub(crate) fn write_document(
+    id: usize,
+    data: String,
+    window: WebviewWindow,
+    store: State<Store>,
+) -> Result<(), String> {
+    let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
+    let mut map = store.lock().unwrap();
+    let doc = editor(&mut map, &window)?.document(id)?;
+    doc.save(&bytes).map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub(crate) fn changed(
+    id: usize,
+    window: WebviewWindow,
+    store: State<Store>,
+) -> Result<bool, String> {
+    editor(&mut store.lock().unwrap(), &window)?
+        .document(id)?
+        .changed()
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub(crate) fn refresh_document(
+    id: usize,
+    window: WebviewWindow,
+    store: State<Store>,
+) -> Result<Entry, String> {
+    editor(&mut store.lock().unwrap(), &window)?.reopen(id, false)
+}
+#[tauri::command]
+pub(crate) fn backup_document(
+    id: usize,
+    window: WebviewWindow,
+    store: State<Store>,
+) -> Result<Entry, String> {
+    editor(&mut store.lock().unwrap(), &window)?.reopen(id, true)
+}
+#[tauri::command]
+pub(crate) fn release_document(
+    id: usize,
+    window: WebviewWindow,
+    store: State<Store>,
+) -> Result<(), String> {
+    let mut map = store.lock().unwrap();
+    let doc = editor(&mut map, &window)?.document(id)?;
+    doc.baseline = None;
+    doc.released = true;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_replacement_checks_content_and_preserves_backup() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("云端.drawio");
+        let replace = |bytes: &[u8]| -> io::Result<()> {
+            let mut tmp = tempfile::NamedTempFile::new_in(dir.path())?;
+            tmp.write_all(bytes)?;
+            tmp.as_file().set_modified(UNIX_EPOCH)?;
+            tmp.persist(&path)?;
+            Ok(())
+        };
+        replace(b"AAA")?;
+        let mut files = Files::default();
+        let id = files.register(path.clone()).unwrap().id;
+        let doc = &mut files.docs[id];
+        let stamp = doc.modified;
+        fs::File::open(&path)?.set_modified(SystemTime::now())?;
+        assert!(!doc.changed()?);
+        assert_eq!(doc.modified, stamp);
+        replace(b"AAA")?;
+        assert!(!doc.changed()?);
+        doc.save(b"BBB")?;
+        let backup = doc.backup_path();
+        assert_eq!(fs::read(&backup)?, b"AAA");
+        replace(b"CCC")?;
+        assert!(doc.changed()?);
+        assert!(doc.save(b"DDD").is_err());
+        assert_eq!(fs::read(&path)?, b"CCC");
+        assert_eq!(fs::read(backup)?, b"AAA");
+        let fresh = files.reopen(id, false).unwrap();
+        assert_eq!(files.docs[fresh.id].baseline.as_deref().unwrap(), b"CCC");
+        replace(b"DDD")?;
+        assert!(files.docs[fresh.id].changed()?);
+        assert!(files.docs[fresh.id].save(b"EEE").is_err());
+        let previous = files.reopen(id, true).unwrap();
+        assert_eq!(previous.name, "云端.drawio");
+        assert_eq!(files.docs[previous.id].baseline.as_deref().unwrap(), b"AAA");
+        assert!(files.docs[previous.id].save(b"BBB").is_err());
+        assert!(files.reopen(previous.id, false).is_err());
+        fs::remove_file(&path)?;
+        assert!(files.docs[id].changed()?);
+        assert!(files.docs[id].save(b"BBB").is_err());
+        assert!(files.reopen(id, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn recent_files_are_ordered_deduplicated_and_clearable() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("recent.json");
+        for i in 0..14 {
+            update_recent(&path, Some(Path::new(&format!("图纸{i}.drawio"))))?;
+        }
+        update_recent(&path, Some(Path::new("图纸5.drawio")))?;
+        let list = load_recent(&path)?;
+        assert_eq!(list.len(), 12);
+        assert_eq!(list[0], Path::new("图纸5.drawio"));
+        assert_eq!(list[1], Path::new("图纸13.drawio"));
+        assert!(!list[1..].contains(&list[0]));
+        update_recent(&path, None)?;
+        assert!(load_recent(&path)?.is_empty());
+        Ok(())
+    }
+}
