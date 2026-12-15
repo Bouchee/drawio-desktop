@@ -167,10 +167,16 @@ struct Job {
     output: PathBuf,
     existing: Option<(u64, u64)>,
 }
+impl Job {
+    fn native_diagram(&self) -> bool {
+        matches!(extension(&self.input).as_str(), "drawio" | "dio" | "xml")
+    }
+}
 struct Batch {
     args: Args,
     queue: VecDeque<Job>,
     index: usize,
+    window_index: usize,
     failed: bool,
 }
 fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
@@ -306,6 +312,7 @@ impl Batch {
             args,
             queue,
             index: 0,
+            window_index: 0,
             failed: false,
         })
     }
@@ -314,7 +321,7 @@ type Work = Mutex<Batch>;
 #[tauri::command]
 fn cli_job(window: WebviewWindow, state: tauri::State<Work>) -> Result<serde_json::Value, String> {
     let batch = state.lock().unwrap();
-    if window.label() != format!("cli-{}", batch.index) {
+    if window.label() != format!("cli-{}", batch.window_index) {
         return Err("Expired job".into());
     }
     mark("job");
@@ -363,7 +370,7 @@ async fn cli_done(
     data: Option<String>,
     error: Option<String>,
     profile: Option<serde_json::Value>,
-) {
+) -> bool {
     if let Some(p) = profile {
         if std::env::var_os("DRAWIO_PROFILE").is_some() {
             eprintln!("SVG_TIMING {p}");
@@ -372,38 +379,59 @@ async fn cli_done(
     finish(
         window.app_handle(),
         window.label(),
+        None,
         data.ok_or_else(|| error.unwrap_or_else(|| "No output".into())),
-    );
+    )
 }
-fn finish(app: &tauri::AppHandle, label: &str, result: Result<String, String>) {
+fn finish(
+    app: &tauri::AppHandle,
+    label: &str,
+    timer: Option<usize>,
+    result: Result<String, String>,
+) -> bool {
     let state = app.state::<Work>();
     let mut batch = state.lock().unwrap();
-    if label != format!("cli-{}", batch.index) {
-        return;
+    // A timer from an earlier job may fire while its window is processing another file.
+    if label != format!("cli-{}", batch.window_index) || timer.is_some_and(|i| i != batch.index) {
+        return false;
     }
     let Some(job) = batch.queue.pop_front() else {
-        return;
+        return false;
     };
     batch.index += 1;
-    match result.and_then(|s| write(&job, s, batch.args.check).map_err(|e| e.to_string())) {
-        Ok(()) => println!("{} -> {}", job.input.display(), job.output.display()),
-        Err(e) => {
-            eprintln!("{}: {e}", job.input.display());
-            batch.failed = true
-        }
-    }
+    let reuse =
+        match result.and_then(|s| write(&job, s, batch.args.check).map_err(|e| e.to_string())) {
+            Ok(()) => {
+                println!("{} -> {}", job.input.display(), job.output.display());
+                batch.args.options.format == "svg"
+                    && job.native_diagram()
+                    && batch.queue.front().is_some_and(Job::native_diagram)
+            }
+            Err(e) => {
+                eprintln!("{}: {e}", job.input.display());
+                batch.failed = true;
+                false
+            }
+        };
     mark("written");
+    if reuse {
+        arm_timeout(app, label, batch.index, batch.args.timeout);
+        return true;
+    }
+    batch.window_index = batch.index;
     drop(batch);
     start(app);
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.destroy();
     }
+    false
 }
 fn start(app: &tauri::AppHandle) {
     let state = app.state::<Work>();
     let batch = state.lock().unwrap();
     let timeout = batch.args.timeout;
-    let label = format!("cli-{}", batch.index);
+    let index = batch.index;
+    let label = format!("cli-{index}");
     let code = batch.failed as i32;
     let done = batch.queue.is_empty();
     let svg = batch.args.options.format == "svg";
@@ -431,11 +459,15 @@ fn start(app: &tauri::AppHandle) {
         app.exit(1);
         return;
     }
+    arm_timeout(app, &label, index, timeout);
+}
+fn arm_timeout(app: &tauri::AppHandle, label: &str, index: usize, timeout: u64) {
     if timeout > 0 {
+        let label = label.to_owned();
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(timeout)).await;
-            finish(&app, &label, Err("Export timed out".into()))
+            finish(&app, &label, Some(index), Err("Export timed out".into()));
         });
     }
 }
