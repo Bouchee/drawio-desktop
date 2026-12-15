@@ -32,7 +32,8 @@ export async function testLibrary(ui,invoke) {
     if (f.fileHandle || !mxUtils.getXml(ui.editor.getGraphXml()).includes('VisioText')) throw Error('Visio import')
     if (ui.openLibraries?.some(item => item.file.getTitle() === '测试库.xml')) throw Error('closed palette restored')
     await invoke('report',{message:'PASS A8 vsdx'})
-    await invoke('close_editor')
+    window.testChoice = 'discard'
+    await window.desktopClose()
     return true
   }
   const ext = /^A8-(mmd|mermaid)\.drawio$/.exec(f?.getTitle())?.[1]
@@ -54,7 +55,7 @@ export async function testLibrary(ui,invoke) {
     if (ui.sidebar.palettes[item.file.getHash()]) throw Error('palette still open')
   }
   await invoke('report',{message:'PASS A8 '+ext})
-  await invoke('snapshot',{data:null})
-  await invoke('close_editor')
+  window.testChoice = 'discard'
+  await window.desktopClose()
   return true
 }

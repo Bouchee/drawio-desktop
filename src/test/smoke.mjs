@@ -30,6 +30,22 @@ try {
       return result.stderr
     }
     checkLibraries(dir,checkRun)
+    const launch = dir+'/启动布局.drawio'
+    const input = readFileSync(file,'utf8').replace('</root>',
+      '<mxCell id="a" vertex="1" parent="1"><mxGeometry width="80" height="40" as="geometry"/></mxCell>'+
+      '<mxCell id="b" vertex="1" parent="1"><mxGeometry width="80" height="40" as="geometry"/></mxCell>'+
+      '<mxCell id="edge" edge="1" source="a" target="b" parent="1"/></root>')
+    writeFileSync(launch,input)
+    checkRun(['--normalize','--layout','verticalFlow',launch],/PASS launch transform/)
+    const saved = readFileSync(launch,'utf8')
+    // A launch layout is an ordinary edit and follows the editor's autosave preference.
+    if (saved !== input) {
+      assert.equal(readFileSync(dir+'/.启动布局.drawio.bkp','utf8'),input)
+      const rows = [...saved.matchAll(/<mxGeometry\b[^>]*\by="([^"]+)"/g)]
+      assert.equal(rows.length,2)
+      assert.notEqual(rows[0][1],rows[1][1])
+      console.log('PASS launch autosave and original backup')
+    }
     const sync=dir+'/同步.drawio'
     writeFileSync(sync,readFileSync(file))
     assert.match(checkRun([sync],/PASS sync/),/PASS recent reopen/)
@@ -99,7 +115,7 @@ try {
   const drafts=dir+'/drafts'
   for(let i=0;i<300;i++) {
     if (crash.exitCode!=null || crash.signalCode) break
-    try { if(readdirSync(drafts).filter(n=>n.endsWith('.json')).length===2) break }
+    try { if(trace.includes('PASS menu paste') && readdirSync(drafts).filter(n=>n.endsWith('.json')).length===2) break }
     catch(error) { if(error.code!=='ENOENT') throw error }
     await new Promise(resolve=>setTimeout(resolve,100))
   }
@@ -133,6 +149,15 @@ function test(testExports,testMenu,testSync,testLibrary) {
       await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
       const graph=ui.editor.graph
       const parent=graph.getDefaultParent()
+      if(f?.fileHandle?.name==='启动布局.drawio'){
+        const cell = id => graph.model.getCell(id)
+        if(cell('edge')?.geometry && cell('a').geometry.y !== cell('b').geometry.y) {
+          await invoke('report',{message:'PASS launch transform'})
+        }
+        await invoke('snapshot',{data:null})
+        await invoke('close_editor')
+        return
+      }
       if(f?.fileHandle?.name==='同步.drawio'){
         ui.editor.autosave=false
         try { await testSync(ui,invoke) }

@@ -65,6 +65,7 @@
   window.showSaveFilePicker = async ({suggestedName} = {}) =>
     handle(await invoke('pick',{name:suggestedName || 'Diagram.drawio'}))
   window.desktopReady = ui => {
+    if (!window.desktopCli || !window.cliSvg) window.installMac(ui)
     if (window.desktopCli) {
       let jobId = window.cliJobId
       const run = async () => {

@@ -10,7 +10,14 @@ export async function testMenu(ui, invoke) {
   }
   async function select(cell) {
     graph.clearSelection()
-    await invoke('test_select_all')
+    // AppKit applies a focus request on a subsequent event-loop turn.
+    for (let i=0; ; i++) {
+      try { await invoke('test_select_all'); break }
+      catch (e) {
+        if (String(e) !== 'Wrong focused window' || i >= 20) throw e
+        await new Promise(resolve=>setTimeout(resolve,50))
+      }
+    }
     for (let i=0; i<40 && !graph.isCellSelected(cell); i++) await new Promise(resolve=>setTimeout(resolve,25))
     check(graph.getSelectionCell() === cell, 'native Cmd+A in focused window')
     await invoke('report',{message:'PASS native Cmd+A'})
@@ -27,6 +34,20 @@ export async function testMenu(ui, invoke) {
   graph.container.focus()
   check(graph.getChildVertices(layer).length === 0, 'expected a blank test diagram')
   if (window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label === 'main') {
+    const before = Editor.localFonts
+    window.dispatchEvent(new Event('focus'))
+    for (let i=0; i<80 && Editor.localFonts === before; i++) await new Promise(resolve=>setTimeout(resolve,25))
+    check(Editor.localFonts !== before && Editor.localFonts?.length, 'refresh fonts on focus')
+    const handleError = ui.handleError
+    let refusal
+    try {
+      ui.handleError = e => { refusal = e.message }
+      // The native policy rejects URLs with a username before showing a dialog.
+      check(graph.openLink('https://user@example.org') === window, 'route external links')
+      for (let i=0; i<80 && !refusal; i++) await new Promise(resolve=>setTimeout(resolve,25))
+      check(refusal?.includes('不支持此链接类型'), 'native link policy')
+    } finally { ui.handleError = handleError }
+    await invoke('report',{message:'PASS focus fonts and external link policy'})
     const cell = graph.insertVertex(layer, null, label, 20, 20, 140, 45)
     await select(cell)
     const extra = Array.from({length:49},(_,i) =>

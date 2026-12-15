@@ -185,6 +185,10 @@ pub fn test_select_all(window: tauri::WebviewWindow) -> Result<(), String> {
     let app =
         NSApplication::sharedApplication(objc2::MainThreadMarker::new().ok_or("Not main thread")?);
     let menu = app.mainMenu().ok_or("Missing menu")?;
+    // Opening a second window does not guarantee AppKit transferred focus.
+    if app.keyWindow().is_some() && !window.is_focused().map_err(|e| e.to_string())? {
+        window.set_focus().map_err(|e| e.to_string())?;
+    }
     let number = if let Some(key) = app.keyWindow() {
         if !window.is_focused().map_err(|e| e.to_string())? {
             return Err("Wrong focused window".into());

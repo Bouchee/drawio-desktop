@@ -1,7 +1,6 @@
 window.installExports = ui => {
   const invoke = window.__TAURI__.core.invoke
   const fail = error => ui.handleError({message: error?.message || String(error)})
-  invoke('local_fonts').then(fonts => { Editor.localFonts = fonts }).catch(fail)
 
   // CoreGraphics can map a shared PingFang glyph to a Kangxi radical instead of the
   // source character (e.g. 文 → ⽂). Correct only unambiguous single-code mappings.
