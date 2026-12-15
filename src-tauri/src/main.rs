@@ -194,12 +194,7 @@ fn ready(
     files.ready = true;
     Ok((
         files.pending.take(),
-        files
-            .draft
-            .as_ref()
-            .map(Draft::load)
-            .transpose()
-            .map_err(|e| e.to_string())?,
+        Draft::load(&mut files.draft).map_err(|e| e.to_string())?,
     ))
 }
 #[tauri::command]
@@ -207,11 +202,15 @@ fn snapshot(
     window: WebviewWindow,
     store: State<Store>,
     data: Option<Snapshot>,
+    preserve: Option<bool>,
 ) -> Result<(), String> {
     let mut map = store.lock().unwrap();
     let files = editor(&mut map, &window)?;
     if let Some(data) = data {
         Draft::write(&drafts(window.app_handle()), &mut files.draft, data)
+    } else if preserve == Some(true) {
+        files.draft = None;
+        Ok(())
     } else {
         files.draft.take().map_or(Ok(()), Draft::clear)
     }
@@ -330,6 +329,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             export::local_fonts,
             export::print_preview,
+            #[cfg(debug_assertions)]
+            menu::test_select_all,
+            #[cfg(debug_assertions)]
             menu::test_clipboard,
             pick,
             read_document,

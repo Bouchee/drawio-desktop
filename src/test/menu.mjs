@@ -8,6 +8,13 @@ export async function testMenu(ui, invoke) {
     Object.defineProperty(event, 'clipboardData', {value: data})
     return !document.activeElement.dispatchEvent(event)
   }
+  async function select(cell) {
+    graph.clearSelection()
+    await invoke('test_select_all')
+    for (let i=0; i<40 && !graph.isCellSelected(cell); i++) await new Promise(resolve=>setTimeout(resolve,25))
+    check(graph.getSelectionCell() === cell, 'native Cmd+A in focused window')
+    await invoke('report',{message:'PASS native Cmd+A'})
+  }
   const data = new DataTransfer()
   const field = document.createElement('input')
   field.value = 'editing'
@@ -21,9 +28,7 @@ export async function testMenu(ui, invoke) {
   check(graph.getChildVertices(layer).length === 0, 'expected a blank test diagram')
   if (window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label === 'main') {
     const cell = graph.insertVertex(layer, null, label, 20, 20, 140, 45)
-    graph.clearSelection()
-    window.desktopMenu('selectAll')
-    check(graph.getSelectionCell() === cell, 'select canvas')
+    await select(cell)
     check(send('copy', data), 'capture copy')
     const text = data.getData('text/plain')
     check(text.includes('mxGraphModel') && text.includes(label), 'diagram XML')
@@ -39,6 +44,7 @@ export async function testMenu(ui, invoke) {
     check(send('paste', data), 'capture paste')
     const pasted = graph.getSelectionCell()
     check(pasted?.value === label && pasted.geometry.width === 140, 'AppKit cross-window graph')
+    await select(pasted)
     data.setData('text/plain', '纯文本')
     check(send('paste', data) && pasted.value === '纯文本', 'plain text label')
     graph.removeCells([pasted])

@@ -54,12 +54,23 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
 }
 
+#[cfg(debug_assertions)]
+static TEST_FOCUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 pub fn dispatch(app: &AppHandle, event: MenuEvent) {
-    if let Some(window) = app
+    let focused = app
         .webview_windows()
         .into_values()
-        .find(|w| w.is_focused().unwrap_or(false))
-    {
+        .find(|w| w.is_focused().unwrap_or(false));
+    #[cfg(debug_assertions)]
+    let focused = focused.or_else(|| {
+        TEST_FOCUS
+            .lock()
+            .unwrap()
+            .take()
+            .and_then(|id| app.get_webview_window(&id))
+    });
+    if let Some(window) = focused {
         let command = serde_json::json!(event.id().as_ref());
         if let Err(error) = window.eval(format!("window.desktopMenu?.({command})")) {
             eprintln!("Menu dispatch failed: {error}");
@@ -67,13 +78,45 @@ pub fn dispatch(app: &AppHandle, event: MenuEvent) {
     }
 }
 
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn test_select_all(window: tauri::WebviewWindow) -> Result<(), String> {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::{NSPoint, NSString};
+    if std::env::var("DRAWIO_SMOKE_TEST").as_deref() != Ok("1") {
+        return Err("Smoke tests only".into());
+    }
+    let app =
+        NSApplication::sharedApplication(objc2::MainThreadMarker::new().ok_or("Not main thread")?);
+    let menu = app.mainMenu().ok_or("Missing menu")?;
+    let number = if let Some(key) = app.keyWindow() {
+        if !window.is_focused().map_err(|e| e.to_string())? {
+            return Err("Wrong focused window".into());
+        }
+        key.windowNumber()
+    } else {
+        // A locked session cannot grant key status. Supply only the missing focus, not the menu action.
+        eprintln!("TEST simulated focus {}", window.label());
+        *TEST_FOCUS.lock().unwrap() = Some(window.label().into());
+        0
+    };
+    let key = NSString::from_str("a");
+    let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::Command,0.0,number,None,&key,&key,false,0).ok_or("No key event")?;
+    if !menu.performKeyEquivalent(&event) {
+        return Err("Missing Cmd+A".into());
+    }
+    Ok(())
+}
+
 // Smoke tests exchange data through a private AppKit pasteboard; never touch the user's clipboard.
+#[cfg(debug_assertions)]
 #[tauri::command]
 pub fn test_clipboard(
     window: tauri::WebviewWindow,
     text: Option<String>,
 ) -> Result<String, String> {
-    if !cfg!(debug_assertions) || std::env::var("DRAWIO_SMOKE_TEST").as_deref() != Ok("1") {
+    if std::env::var("DRAWIO_SMOKE_TEST").as_deref() != Ok("1") {
         return Err("Smoke tests only".into());
     }
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};

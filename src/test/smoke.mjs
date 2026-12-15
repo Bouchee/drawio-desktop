@@ -18,34 +18,36 @@ try {
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({build:{frontendDist:web}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
   assert.equal(build.status,0)
-  const exportFile=dir+'/导出.drawio'
-  writeFileSync(exportFile,readFileSync(file))
-  const result=spawnSync('src-tauri/target/smoke/drawio-tauri',[exportFile],{encoding:'utf8',timeout:45000})
-  console.log(result.stderr)
-  assert.equal(result.status,0)
-  assert.match(result.stderr,/PASS two-page/)
-  assert.match(result.stderr,/PASS PNG/)
-  for (const stage of ['blank','written','first-save','reopened']) {
-    const run = spawnSync('src-tauri/target/smoke/drawio-tauri',stage==='blank'?[]:[file],{encoding:'utf8',timeout:15000})
-    console.log(run.stderr)
-    assert.equal(run.status,0)
-    assert.match(run.stderr,new RegExp('PASS '+stage))
-    assert.match(readFileSync(file,'utf8'),/mxfile|mxGraphModel/)
+  if (!process.argv.includes('--windows')) {
+    const exportFile=dir+'/导出.drawio'
+    writeFileSync(exportFile,readFileSync(file))
+    const result=spawnSync('src-tauri/target/smoke/drawio-tauri',[exportFile],{encoding:'utf8',timeout:45000})
+    console.log(result.stderr)
+    assert.equal(result.status,0)
+    assert.match(result.stderr,/PASS two-page/)
+    assert.match(result.stderr,/PASS PNG/)
+    for (const stage of ['blank','written','first-save','reopened']) {
+      const run = spawnSync('src-tauri/target/smoke/drawio-tauri',stage==='blank'?[]:[file],{encoding:'utf8',timeout:15000})
+      console.log(run.stderr)
+      assert.equal(run.status,0)
+      assert.match(run.stderr,new RegExp('PASS '+stage))
+      assert.match(readFileSync(file,'utf8'),/mxfile|mxGraphModel/)
+    }
+    const before = readFileSync(dir+'/.回读.drawio.bkp')
+    assert.match(readFileSync(dir+'/.回读.drawio.bkp','utf8'), /mxfile|mxGraphModel/)
+    writeFileSync(file,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+[2,3,4].map(id=>'<mxCell id="'+id+'" vertex="1" parent="1" value="Tauri 中文"><mxGeometry width="80" height="20" as="geometry"/></mxCell>').join('')+'</root></mxGraphModel>')
+    const child = spawn('src-tauri/target/smoke/drawio-tauri',[file],{timeout:15000})
+    let log = ''
+    child.stderr.on('data', chunk => {
+      log += chunk
+      if (chunk.toString().includes('WATCH ready')) writeFileSync(file,'external')
+    })
+    assert.equal(await new Promise(resolve=>child.on('exit',resolve)),0,log)
+    assert.match(log,/PASS external/)
+    assert.equal(readFileSync(file,'utf8'),'external')
+    assert.deepEqual(readFileSync(dir+'/.回读.drawio.bkp'),before)
+    console.log('PASS external')
   }
-  const before = readFileSync(dir+'/.回读.drawio.bkp')
-  assert.match(readFileSync(dir+'/.回读.drawio.bkp','utf8'), /mxfile|mxGraphModel/)
-  writeFileSync(file,'<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+[2,3,4].map(id=>'<mxCell id="'+id+'" vertex="1" parent="1" value="Tauri 中文"><mxGeometry width="80" height="20" as="geometry"/></mxCell>').join('')+'</root></mxGraphModel>')
-  const child = spawn('src-tauri/target/smoke/drawio-tauri',[file],{timeout:15000})
-  let log = ''
-  child.stderr.on('data', chunk => {
-    log += chunk
-    if (chunk.toString().includes('WATCH ready')) writeFileSync(file,'external')
-  })
-  assert.equal(await new Promise(resolve=>child.on('exit',resolve)),0,log)
-  assert.match(log,/PASS external/)
-  assert.equal(readFileSync(file,'utf8'),'external')
-  assert.deepEqual(readFileSync(dir+'/.回读.drawio.bkp'),before)
-  console.log('PASS external')
   const source = dir+'/恢复测试.drawio'
   const initial = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>'
   writeFileSync(source,initial)

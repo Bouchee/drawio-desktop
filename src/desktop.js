@@ -144,6 +144,9 @@
       if (draft) {
         const file = new LocalFile(ui,draft.xml,'恢复 - '+draft.title,true)
         ui.fileLoaded(file)
+        if (ui.fileLoadedError || ui.getCurrentFile() !== file) {
+          return invoke('snapshot',{data:null, preserve:true})
+        }
         file.setModified(true)
         draftFile = file
         lastXml = draft.xml
@@ -159,6 +162,6 @@
           local: !!ui.getCurrentFile()?.fileHandle
         }))
       }, 2000)
-    })
+    }).catch(error => ui.showError('无法恢复草稿，原文件已保留', String(error), '知道了'))
   }
 })()

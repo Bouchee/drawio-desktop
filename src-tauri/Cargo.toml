@@ -10,7 +10,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSFontManager", "NSFont"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSWindow", "NSPasteboard", "NSFontManager", "NSFont"] }
 tauri = { version = "2", features = ["custom-protocol"] }
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }

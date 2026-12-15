@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -17,8 +17,15 @@ pub struct Draft {
     file: fs::File,
 }
 impl Draft {
-    pub fn load(&self) -> io::Result<Snapshot> {
-        Ok(serde_json::from_reader(&self.file)?)
+    pub fn load(current: &mut Option<Self>) -> io::Result<Option<Snapshot>> {
+        // A failed recovery must not bind the unread file to a blank editor.
+        let Some(mut draft) = current.take() else {
+            return Ok(None);
+        };
+        draft.file.rewind()?;
+        let data = serde_json::from_reader(&draft.file)?;
+        *current = Some(draft);
+        Ok(Some(data))
     }
     pub fn clear(self) -> io::Result<()> {
         fs::remove_file(self.path)
@@ -80,8 +87,21 @@ fn recovers_only_closed_sessions() {
         assert!(Draft::recover(dir.path()).unwrap().is_empty());
     }
     drop(draft);
-    let restored = Draft::recover(dir.path()).unwrap().pop().unwrap();
-    assert_eq!(restored.load().unwrap().xml, "two");
-    restored.clear().unwrap();
+    let mut restored = Draft::recover(dir.path()).unwrap().pop();
+    for _ in 0..2 {
+        assert_eq!(Draft::load(&mut restored).unwrap().unwrap().xml, "two");
+    }
+    restored.unwrap().clear().unwrap();
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn malformed_draft_is_detached_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken.json");
+    fs::write(&path, b"{").unwrap();
+    let mut draft = Draft::recover(dir.path()).unwrap().pop();
+    assert!(Draft::load(&mut draft).is_err());
+    assert!(draft.is_none());
+    assert_eq!(fs::read(path).unwrap(), b"{");
 }
