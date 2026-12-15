@@ -52,6 +52,8 @@ npm ci
 npm start
 ```
 
+编辑器统一使用 Fusion 新版简约界面。开发和打包需要同版本的官方 macOS 应用提供前端资源。构建脚本依次查找仓库上一级的 `Applications/draw.io.app` 和 `/Applications/draw.io.app`。其他路径可通过 `DRAWIO_FUSION_APP` 指定。缺少资源或签名、版本、摘要校验失败时停止构建。打包后的应用独立运行。请勿将提取的资源或生成的应用提交到仓库。
+
 用 `npm start -- /absolute/path/to/file.drawio` 打开文件。构建和测试请依次执行。
 
 ```sh
@@ -68,20 +70,6 @@ node src/test/benchmark.mjs "$app"
 - `npm run smoke` 启动真实 WebView，使用临时文件和独立的 AppKit 粘贴板。测试替代了文件选择与关闭确认。测试会强制终止一个专用子进程，检查两份草稿恢复结果。锁屏时，测试以窗口标识模拟焦点归属。日志会标明 `TEST simulated focus`。
 - `npm run build` 生成本机临时签名的应用。未使用 Developer ID 签名，未经过 Apple 公证。重新构建后请使用 target 下的新包。
 - 资源检查会核对应用内嵌的文件路径。性能脚本启动应用三次，记录编辑器就绪时间、延迟两秒采样的画布状态和主进程 RSS。RSS 不含独立的 WebKit 进程。
-
-## macOS 新版简约界面 Fusion
-
-公开源码不含 Fusion。默认构建使用公开版界面。若本机已有同版本的官方 macOS 应用，构建时可指定它的路径。
-
-```sh
-export DRAWIO_FUSION_APP="/Volumes/MACSSD/Applications/draw.io.app"
-npm run build
-app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/draw.io Tauri.app"
-node src/test/assets.mjs dist "$app"
-node src/test/benchmark.mjs "$app"
-```
-
-此构建每次启动编辑器时选择 Fusion。命令行导出不指定主题。构建会核对官方签名、版本及资源摘要。验证失败时停止构建。原应用保持不变。请勿将本机提取的资源或生成的应用提交到仓库。使用 `unset DRAWIO_FUSION_APP` 后重新构建可恢复公开版界面。
 
 ## 代码位置
 

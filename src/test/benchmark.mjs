@@ -27,7 +27,7 @@ async function measure() {
       if (!line.startsWith('{') || !line.includes('"canvas"')) continue
       const {canvas, local, vertices, rendered, fusion} = JSON.parse(line)
       assert(readyMs && canvas.every(x => x > 0) && local && vertices === 1 && rendered === 1, line)
-      if (process.env.DRAWIO_FUSION_APP) assert.equal(fusion,true,line)
+      assert.equal(fusion,true,line)
       const mainRssKiB = Number(execFileSync('ps', ['-p', String(proc.pid), '-o', 'rss=']))
       assert(mainRssKiB > 0)
       // The existing diagnostic samples the canvas after a fixed two-second delay.

@@ -3,6 +3,7 @@
   "version": "32.8.0",
   "identifier": "io.github.bouchee.drawio",
   "build": {
+    "beforeDevCommand": "npm run prepare:web",
     "beforeBuildCommand": "npm run prepare:web",
     "frontendDist": "../dist"
   },
