@@ -1,13 +1,14 @@
 // macOS only. Run with the two app bundles, using disposable diagrams.
 import {execFileSync, spawnSync} from 'node:child_process'
-import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs'
+import {mkdtempSync,readFileSync,writeFileSync,rmSync,renameSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import assert from 'node:assert/strict'
 
+if (process.argv.length !== 4) throw Error("Pass both Tauri and Electron app bundle paths")
 const dir = mkdtempSync(join(tmpdir(),'drawio-interop-'))
 const apps = [
-  [resolve(process.argv[2] || 'release/draw.io Tauri.app'),'drawio-tauri'],
+  [resolve(process.argv[2]),'drawio-tauri'],
   [resolve(process.argv[3]),'draw.io']
 ]
 function convert(i,input,output,...opts) {
@@ -29,7 +30,9 @@ try {
     for (const ext of ['xml','pdf']) {
       const file = name+'.'+ext
       convert(i,'source.drawio',file,'-a',...(ext==='pdf'?['-e']:[]))
-      const {data} = convert(1-i,file,name+'-read-'+ext+'.xml','-u','-a')
+      const input = ext==='xml' ? name+'.drawio' : file
+      if (file!==input) renameSync(join(dir,file),join(dir,input))
+      const {data} = convert(1-i,input,name+'-read-'+ext+'.xml','-u','-a')
       for (const label of labels) assert(data.includes(label),data.toString().slice(0,600))
       console.log('PASS',name,ext,'both pages recovered by other app')
     }

@@ -53,12 +53,14 @@ pub fn build(
 }
 
 #[tauri::command]
-pub fn font_book() -> Result<(), String> {
+pub async fn font_book() -> Result<(), String> {
     Command::new("/usr/bin/open")
         .args(["-b", "com.apple.FontBook"])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .status()
+        .map_err(|e| e.to_string())?
+        .success()
+        .then_some(())
+        .ok_or_else(|| "无法打开字体册".into())
 }
 
 fn allowed(url: &Url) -> bool {

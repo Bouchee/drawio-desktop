@@ -15,6 +15,8 @@ window.installMenu = ui => {
     if (ui.dialog) return
     if (command === 'pdfAutosave') return ui.desktopPdfAutosave()
     if (command === 'fontBook') return openWindow('font_book')
+    if (command === 'newLibrary') return ui.showLibraryDialog(null,null,null,null,App.MODE_DEVICE)
+    if (command === 'openLibrary') return ui.pickLibrary(App.MODE_DEVICE)
     if (command === 'new') return openWindow('new_window')
     const action = ui.actions.get(command)
     if (action?.isEnabled()) return action.funct()

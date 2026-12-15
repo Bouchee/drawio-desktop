@@ -20,6 +20,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let file = SubmenuBuilder::new(app, "文件")
         .item(&action("new", "新建窗口", "Cmd+N")?)
         .item(&action("open", "打开…", "Cmd+O")?)
+        .text("newLibrary", "新建本地图形库…")
+        .text("openLibrary", "打开本地图形库…")
         .text("recentFiles", "最近打开…")
         .text("synchronize", "同步磁盘文件…")
         .text("recoverBackup", "恢复上一版…")
