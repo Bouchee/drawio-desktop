@@ -180,8 +180,9 @@ fn main() {
     let args = cli::Args::parse_from(
         std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")),
     );
+    let context = tauri::generate_context!();
     if args.export {
-        if let Err(e) = cli::run(args) {
+        if let Err(e) = cli::run(args, context) {
             eprintln!("{e}");
             std::process::exit(1)
         }
@@ -263,7 +264,7 @@ fn main() {
                 _ => {}
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("build app")
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { api, .. } => {

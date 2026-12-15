@@ -101,6 +101,9 @@ fn extension(p: &Path) -> String {
 fn inputs(dir: &Path, recursive: bool, skip: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for item in fs::read_dir(dir)? {
         let item = item?;
+        if item.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
         let path = item.path();
         let kind = item.file_type()?;
         if kind.is_dir() && recursive && path != skip {
@@ -215,6 +218,21 @@ impl Batch {
                     dest.join(input.strip_prefix(base).unwrap())
                         .with_extension(&opt.format)
                 });
+                if folder {
+                    let mut nested = dest.to_path_buf();
+                    for component in input
+                        .strip_prefix(base)
+                        .unwrap()
+                        .parent()
+                        .unwrap()
+                        .components()
+                    {
+                        nested.push(component);
+                        if nested.is_symlink() {
+                            return Err(invalid("Refusing redirected output directory"));
+                        }
+                    }
+                }
                 let existing = identity(&output)?;
                 sources.insert(identity(&input)?.ok_or_else(|| invalid("Missing input"))?);
                 if args.check && output.exists() {
@@ -360,7 +378,10 @@ fn start(app: &tauri::AppHandle) {
         });
     }
 }
-pub fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(
+    args: Args,
+    context: tauri::Context<tauri::Wry>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let batch = Batch::plan(args)?;
     if batch.queue.is_empty() {
         return Ok(());
@@ -379,12 +400,35 @@ pub fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             super::export::capture_pdf,
             super::report
         ])
-        .run(tauri::generate_context!())?;
+        .run(context)?;
     Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recursive_plan_skips_hidden_files_and_refuses_redirected_subfolders() {
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("input");
+        let output = d.path().join("out");
+        fs::create_dir_all(input.join("nested")).unwrap();
+        fs::write(input.join(".hidden.drawio"), b"hidden").unwrap();
+        fs::write(input.join("nested/a.drawio"), b"a").unwrap();
+        let args = || {
+            Args::try_parse_from([
+                "app",
+                "-xr",
+                "-o",
+                output.to_str().unwrap(),
+                input.to_str().unwrap(),
+            ])
+            .unwrap()
+        };
+        assert_eq!(Batch::plan(args()).unwrap().queue.len(), 1);
+        fs::remove_dir(output.join("nested")).unwrap();
+        std::os::unix::fs::symlink(d.path(), output.join("nested")).unwrap();
+        assert!(Batch::plan(args()).is_err());
+    }
     #[test]
     fn source_alias_is_not_an_export_target() {
         let dir = tempfile::tempdir().unwrap();
