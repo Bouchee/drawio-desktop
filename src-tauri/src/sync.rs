@@ -18,7 +18,6 @@ pub(crate) struct Document {
     modified: u64,
     backup: bool,
     pub(crate) listed: bool,
-    released: bool,
 }
 
 #[derive(PartialEq)]
@@ -74,23 +73,32 @@ impl Files {
             .ok_or("Missing filename")?
             .to_string_lossy()
             .into_owned();
-        let id = self.docs.len();
-        self.docs.push(Document {
-            path,
-            modified: modified(&stamp),
-            stamp,
-            baseline,
-            backup: false,
-            listed: false,
-            released: false,
-        });
+        let id = self.next_id;
+        self.next_id += 1;
+        self.docs.insert(
+            id,
+            Document {
+                path,
+                modified: modified(&stamp),
+                stamp,
+                baseline,
+                backup: false,
+                listed: false,
+            },
+        );
         Ok(Entry { id, name })
     }
 
     pub(crate) fn document(&mut self, id: usize) -> Result<&mut Document, String> {
         self.docs
-            .get_mut(id)
-            .filter(|d| !d.released)
+            .get_mut(&id)
+            .ok_or_else(|| "Unknown document".into())
+    }
+
+    fn release(&mut self, id: usize) -> Result<(), String> {
+        self.docs
+            .remove(&id)
+            .map(|_| ())
             .ok_or_else(|| "Unknown document".into())
     }
 
@@ -106,9 +114,9 @@ impl Files {
         };
         let name = doc.path.file_name().unwrap().to_string_lossy().into_owned();
         let entry = self.register(path)?;
-        let fresh = &mut self.docs[entry.id];
+        let fresh = self.document(entry.id)?;
         if fresh.stamp.is_none() {
-            self.docs.pop();
+            self.docs.remove(&entry.id);
             return Err(if backup {
                 "没有可恢复的备份"
             } else {
@@ -325,15 +333,33 @@ pub(crate) fn release_document(
     store: State<Store>,
 ) -> Result<(), String> {
     let mut map = store.lock().unwrap();
-    let doc = editor(&mut map, &window)?.document(id)?;
-    doc.baseline = None;
-    doc.released = true;
-    Ok(())
+    editor(&mut map, &window)?.release(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn released_documents_leave_no_slots_or_reusable_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.pdf");
+        fs::write(&path, vec![0; 1024 * 1024]).unwrap();
+        let mut files = Files::default();
+        let active = files.register(path.clone()).unwrap();
+        for _ in 0..16 {
+            let entry = files.register(path.clone()).unwrap();
+            assert!(files.reopen(entry.id, true).is_err());
+            files.release(entry.id).unwrap();
+            assert_eq!(files.docs.len(), 1);
+            assert!(files.document(entry.id).is_err());
+            assert!(files.release(entry.id).is_err());
+        }
+        let next = files.register(path).unwrap();
+        assert!(next.id > 16);
+        assert!(files.document(1).is_err());
+        assert!(files.document(active.id).is_ok());
+    }
 
     #[test]
     fn cloud_replacement_checks_content_and_preserves_backup() -> io::Result<()> {
@@ -349,7 +375,7 @@ mod tests {
         replace(b"AAA")?;
         let mut files = Files::default();
         let id = files.register(path.clone()).unwrap().id;
-        let doc = &mut files.docs[id];
+        let doc = files.document(id).unwrap();
         let stamp = doc.modified;
         fs::File::open(&path)?.set_modified(SystemTime::now())?;
         assert!(!doc.changed()?);
@@ -365,18 +391,34 @@ mod tests {
         assert_eq!(fs::read(&path)?, b"CCC");
         assert_eq!(fs::read(backup)?, b"AAA");
         let fresh = files.reopen(id, false).unwrap();
-        assert_eq!(files.docs[fresh.id].baseline.as_deref().unwrap(), b"CCC");
+        assert_eq!(
+            files
+                .document(fresh.id)
+                .unwrap()
+                .baseline
+                .as_deref()
+                .unwrap(),
+            b"CCC"
+        );
         replace(b"DDD")?;
-        assert!(files.docs[fresh.id].changed()?);
-        assert!(files.docs[fresh.id].save(b"EEE").is_err());
+        assert!(files.document(fresh.id).unwrap().changed()?);
+        assert!(files.document(fresh.id).unwrap().save(b"EEE").is_err());
         let previous = files.reopen(id, true).unwrap();
         assert_eq!(previous.name, "云端.drawio");
-        assert_eq!(files.docs[previous.id].baseline.as_deref().unwrap(), b"AAA");
-        assert!(files.docs[previous.id].save(b"BBB").is_err());
+        assert_eq!(
+            files
+                .document(previous.id)
+                .unwrap()
+                .baseline
+                .as_deref()
+                .unwrap(),
+            b"AAA"
+        );
+        assert!(files.document(previous.id).unwrap().save(b"BBB").is_err());
         assert!(files.reopen(previous.id, false).is_err());
         fs::remove_file(&path)?;
-        assert!(files.docs[id].changed()?);
-        assert!(files.docs[id].save(b"BBB").is_err());
+        assert!(files.document(id).unwrap().changed()?);
+        assert!(files.document(id).unwrap().save(b"BBB").is_err());
         assert!(files.reopen(id, false).is_err());
         Ok(())
     }

@@ -23,6 +23,20 @@ export async function testSync(ui, invoke) {
   let rejected = false
   try { await invoke('open_recent',{path: paths[0]+'.not-registered'}) } catch { rejected = true }
   check(rejected, 'unknown path refused')
+  const handleError = ui.handleError
+  const original = file()
+  try {
+    for (let i=0; i<3; i++) {
+      const entry = await invoke('refresh_document',{id:original.fileHandle.id})
+      let failed = false
+      ui.handleError = () => { failed = true }
+      await window.desktopOpen({...entry,name:'invalid.pdf'})
+      check(failed && file() === original, 'reject PDF without embedded diagram')
+      let released = false
+      try { await invoke('read_document',{id:entry.id}) } catch (e) { released = String(e).includes('Unknown document') }
+      check(released, 'release rejected PDF')
+    }
+  } finally { ui.handleError = handleError }
   const showError = ui.showError
   let merge, error
   ui.showError = (title, message, btn, fn, retry, label, callback) => {
@@ -32,6 +46,9 @@ export async function testSync(ui, invoke) {
   try {
     await external('A','B')
     await window.desktopMenu('synchronize')
+    let stale = false
+    try { await original.fileHandle.getFile() } catch (e) { stale = e.message === 'Unknown document' }
+    check(stale, 'invalidate cached descriptor after sync')
     check(!error && cell('a')?.value === 'A' && !file().isModified(), 'refresh '+error)
     graph.model.setValue(cell('a'), 'Local')
     await external('Conflict','B')

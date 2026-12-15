@@ -2,7 +2,6 @@ window.installSync = (ui, handle) => {
   const invoke = window.__TAURI__.core.invoke
   const graph = ui.editor.graph
   const fail = error => ui.handleError({message: String(error?.message || error)})
-  const release = id => invoke('release_document', {id}).catch(console.error)
   const active = file => ui.getCurrentFile() === file && !file.savingFile && !ui.dialog && !graph.isEditing() && !graph.isMouseDown
   let busy = false
   let warned
@@ -34,9 +33,8 @@ window.installSync = (ui, handle) => {
     ui.showDialog(panel, 500, 360, true, true)
   }
 
-  async function read(entry) {
-    const source = handle(entry)
-    const result = /\.pdf$/i.test(entry.name)
+  async function read(source) {
+    const result = /\.pdf$/i.test(source.name)
       ? await window.readDesktopFile(source)
       : await new Promise((resolve, reject) => ui.loadFileSystemEntry(source, resolve, reject))
     const pages = result.getShadowPages()
@@ -73,6 +71,7 @@ window.installSync = (ui, handle) => {
     if (manual) graph.stopEditing(false)
     if (busy || !active(file) || (!manual && warned === id)) return
     busy = true
+    const previous = file.fileHandle
     let entry
     try {
       if (!backup && !await invoke('changed', {id})) {
@@ -92,7 +91,7 @@ window.installSync = (ui, handle) => {
           }, 440)
         return
       }
-      entry = await invoke(backup ? 'backup_document' : 'refresh_document', {id})
+      entry = handle(await invoke(backup ? 'backup_document' : 'refresh_document', {id}))
       const incoming = await read(entry)
       if (!active(file) || file.fileHandle?.id !== id || (file.isModified() && !merge)) return
       if (backup) {
@@ -117,7 +116,7 @@ window.installSync = (ui, handle) => {
         entry = null
       }
       warned = undefined
-      await release(id)
+      await previous.release()
     } catch (error) {
       if (!backup) warned = id
       if (ui.getCurrentFile() === file) {
@@ -126,7 +125,7 @@ window.installSync = (ui, handle) => {
           '知道了', null, null, '另存为…', () => ui.saveFile(true))
       }
     } finally {
-      if (entry) await release(entry.id)
+      if (entry) await entry.release()
       busy = false
     }
   }

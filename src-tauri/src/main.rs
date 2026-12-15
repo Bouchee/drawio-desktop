@@ -26,7 +26,8 @@ struct Entry {
 }
 #[derive(Default)]
 struct Files {
-    docs: Vec<Document>,
+    docs: HashMap<usize, Document>,
+    next_id: usize,
     pending: Option<Entry>,
     draft: Option<Draft>,
     ready: bool,
@@ -313,7 +314,7 @@ mod tests {
         let path = dir.path().join("中文.drawio");
         let mut files = Files::default();
         let entry = files.register(path.clone()).unwrap();
-        let doc = &mut files.docs[entry.id];
+        let doc = files.document(entry.id).unwrap();
         doc.save(b"first").unwrap();
         doc.save(b"second").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"second");
@@ -338,7 +339,7 @@ mod tests {
         let mut files = Files::default();
         files.register(path.clone()).unwrap();
         std::os::unix::fs::symlink(&path, dir.path().join(".safe.drawio.bkp")).unwrap();
-        assert!(files.docs[0].save(b"replacement").is_err());
+        assert!(files.document(0).unwrap().save(b"replacement").is_err());
         assert_eq!(fs::read(path).unwrap(), b"original");
     }
 
@@ -350,7 +351,7 @@ mod tests {
         let entry = files.register(path.clone()).unwrap();
         assert!(!path.exists());
         fs::write(&path, b"existing").unwrap();
-        assert!(files.docs[entry.id].save(b"new").is_err());
+        assert!(files.document(entry.id).unwrap().save(b"new").is_err());
         assert_eq!(fs::read(&path).unwrap(), b"existing");
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&path, &link).unwrap();

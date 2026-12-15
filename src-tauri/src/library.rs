@@ -84,7 +84,7 @@ pub(crate) fn restore_libraries(
         if path.is_file() {
             let hash = key(&path);
             if let Ok(entry) = files.register(path) {
-                files.docs[entry.id].listed = true;
+                files.document(entry.id).unwrap().listed = true;
                 result.push((entry, hash));
             }
         }

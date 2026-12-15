@@ -3,7 +3,6 @@ window.installLibraries = (ui,handle) => {
   const fail = e => {
     if (e?.name !== 'AbortError') ui.handleError({message:String(e?.message || e)})
   }
-  const release = source => invoke('release_document',{id:source.id}).catch(console.error)
   const pick = ui.pickLibrary.bind(ui)
   const save = ui.saveLibrary.bind(ui)
   const close = ui.closeLibrary.bind(ui)
@@ -23,9 +22,9 @@ window.installLibraries = (ui,handle) => {
       file.desktopSource = source
       file.getHash = () => hash
       ui.loadLibrary(file)
-      if (prior?.desktopSource) await release(prior.desktopSource)
+      if (prior?.desktopSource) await prior.desktopSource.release()
     } catch (e) {
-      await release(source)
+      await source.release()
       throw e
     }
   }
@@ -48,7 +47,7 @@ window.installLibraries = (ui,handle) => {
     try {
       await invoke('forget_library',{id:source.id})
       close(file)
-      await release(source)
+      await source.release()
     } catch (e) { fail(e) }
   }
 
@@ -68,7 +67,7 @@ window.installLibraries = (ui,handle) => {
       if (target !== previous) {
         const hash = await invoke('remember_library',{id:target.id})
         if (file && hash !== file.getHash()) await ui.closeLibrary(file)
-        if (previous && hash === file.getHash()) await release(previous)
+        if (previous && hash === file.getHash()) await previous.release()
         file = new LocalLibrary(ui,xml,target.name)
         file.desktopSource = target
         file.getHash = () => hash
@@ -79,7 +78,7 @@ window.installLibraries = (ui,handle) => {
       if (!noSpin) ui.hideDialog(true)
       if (!noReload) ui.libraryLoaded(file,images)
     } catch (e) {
-      if (target && target !== previous) await release(target)
+      if (target && target !== previous) await target.release()
       fail(e)
     } finally { done?.() }
   }

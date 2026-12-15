@@ -15,16 +15,24 @@
     if (!entry) throw new DOMException('Cancelled', 'AbortError')
     const {id, name} = entry
     // A handle has one immutable baseline. Synchronization registers a new handle.
-    let descriptor
+    let descriptor, released = false
     const describe = (bytes, modified) => new File([bytes], name,
       {lastModified: modified, type: /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : pdfName(name) ? 'application/pdf' : ''})
     return {
       kind: 'file', name, id,
+      async release() {
+        if (released) return
+        released = true
+        descriptor = undefined
+        await invoke('release_document',{id}).catch(report)
+      },
       async queryPermission() { return 'granted' },
       async isSameEntry(other) { return other.id === id },
       async getFile(library = false) {
+        if (released) throw Error('Unknown document')
         if (!descriptor) {
           const {data, modified} = await invoke('read_document', {id,library:library === true})
+          if (released) throw Error('Unknown document')
           descriptor ??= describe(Uint8Array.from(atob(data), c => c.charCodeAt(0)), modified)
         }
         return descriptor
@@ -120,7 +128,7 @@
       if (!(file instanceof LocalFile) || file.fileHandle) return saveFile(forceDialog, done)
       const name = file.getTitle() || ui.defaultFilename
       ui.showSaveFilePicker((fileHandle, desc) => {
-        if (ui.getCurrentFile() !== file) return
+        if (ui.getCurrentFile() !== file) return fileHandle.release?.()
         Object.assign(file, {fileHandle, desc, title: desc.name, mode: App.MODE_DEVICE})
         ui.setMode(App.MODE_DEVICE)
         saveFile(false, done)
@@ -138,7 +146,7 @@
         if (e.name !== 'AbortError') ui.handleError({message:String(e)})
         return false
       } finally {
-        if (file?.id != null) await invoke('release_document',{id:file.id}).catch(report)
+        await file?.release?.()
       }
     }
     window.readDesktopFile = async fileHandle => {
@@ -180,18 +188,22 @@
         if (error) error(e)
         else ui.handleError({message:String(e?.message || e)})
       } finally {
-        if (source?.id != null) await invoke('release_document',{id:source.id}).catch(report)
+        await source?.release?.()
       }
     }
     window.desktopOpen = async entry => {
       const source = handle(entry)
       if (!pdfName(entry.name) && !foreign(entry.name)) return ui.loadFileSystemEntry(source)
       try {
-        if (foreign(entry.name)) return ui.openFileHandle(null,entry.name,await source.getFile(),true,source)
+        if (foreign(entry.name)) return await ui.openFileHandle(null,entry.name,await source.getFile(),true,source)
         const file = await window.readDesktopFile(source)
         ui.fileLoaded(file)
         ui.setMode(App.MODE_DEVICE)
-      } catch (e) { ui.handleError({message:String(e)}) }
+      } catch (e) {
+        ui.handleError({message:String(e)})
+      } finally {
+        if (ui.getCurrentFile()?.fileHandle !== source) await source.release()
+      }
     }
     const autosave = LocalFile.prototype.isAutosave
     LocalFile.prototype.isAutosave = function() {
