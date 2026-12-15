@@ -335,7 +335,11 @@ fn cli_job(window: WebviewWindow, state: tauri::State<Work>) -> Result<serde_jso
 }
 fn write(job: &Job, data: String, check: bool) -> io::Result<()> {
     mark("ipc");
-    let bytes = STANDARD.decode(data).map_err(io::Error::other)?;
+    let bytes = if extension(&job.output) == "svg" {
+        data.into_bytes()
+    } else {
+        STANDARD.decode(data).map_err(io::Error::other)?
+    };
     if bytes.is_empty() {
         return Err(invalid("Empty export"));
     }
@@ -402,6 +406,7 @@ fn start(app: &tauri::AppHandle) {
     let label = format!("cli-{}", batch.index);
     let code = batch.failed as i32;
     let done = batch.queue.is_empty();
+    let svg = batch.args.options.format == "svg";
     drop(batch);
     if done {
         app.exit(code);
@@ -417,6 +422,7 @@ fn start(app: &tauri::AppHandle) {
     } else {
         "window.desktopCli=true"
     };
+    let init = format!("{init};window.cliSvg={svg}");
     let built = tauri::WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| b.initialization_script(init).build());
     mark("built");

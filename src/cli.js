@@ -102,7 +102,7 @@ window.renderCli = async (ui, job) => {
       job.theme || 'auto', size, job.embedSvgFonts !== false, resolve, job.embedSvgMetadata,
       false, false, to > from, null, job.optimizeSvg, false, null, reject))
     trace("svg")
-    if (!width && !height && !(job.embed && job.uncompressed)) return encode(svg)
+    if (!width && !height && !(job.embed && job.uncompressed)) return svg
     const doc = mxUtils.parseXml(svg)
     const root = doc.documentElement
     if (root.nodeName !== 'svg') throw Error('Invalid SVG output')
@@ -114,7 +114,7 @@ window.renderCli = async (ui, job) => {
       root.setAttribute('height', Math.max(1, Math.round(h*factor)) + 'px')
     }
     if (job.embed && job.uncompressed) root.setAttribute('content', diagram())
-    return encode(mxUtils.getXml(doc))
+    return mxUtils.getXml(doc)
   }
   if (!['png','jpg','jpeg'].includes(format)) throw Error('Unsupported format: ' + format)
   const png = format === 'png'

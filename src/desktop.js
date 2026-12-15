@@ -49,9 +49,9 @@
       const run = async () => {
         const profile=window.cliProfile
         if(profile) profile.ready=Date.now()
-        window.installExports(ui)
+        if (!window.cliSvg) window.installExports(ui)
         const bytes = await window.renderCli(ui,await invoke('cli_job'))
-        const data = (await asUrl(new Blob([bytes]))).split(',')[1]
+        const data = typeof bytes === 'string' ? bytes : (await asUrl(new Blob([bytes]))).split(',')[1]
         if(profile) profile.encoded=Date.now()
         await invoke('cli_done',{data,profile})
       }

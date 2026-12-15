@@ -29,6 +29,7 @@ ${scripts.map(name => `<script src="${name}"></script>`).join('\n')}
 const bootstrap = out+'/js/bootstrap.js'
 replace(bootstrap,/App\.main\(\);/,'if(window.cliProfile) window.cliProfile.app=Date.now(); App.main(window.desktopReady);')
 replace(bootstrap,/var mxIsElectron = [^;]+;/,`var mxIsElectron = false;
+if (window.cliSvg) urlParams['chrome'] = '0';
 urlParams['dev'] = '0';
 urlParams['pwa'] = '0';
 urlParams['isGoogleFontsEnabled'] = '0';`)
