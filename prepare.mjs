@@ -1,6 +1,7 @@
 import {cpSync, readFileSync, writeFileSync, rmSync} from 'node:fs'
 import {relative} from 'node:path'
 import assert from 'node:assert/strict'
+import {copyFusion} from './fusion.mjs'
 const source = 'drawio/src/main/webapp'
 assert.equal(readFileSync('drawio/VERSION','utf8').trim(), '32.8.0')
 const out = process.argv[2] === '--smoke' ? 'src-tauri/target/smoke-web' : 'dist'
@@ -13,6 +14,8 @@ const excluded = new Set([
 ])
 rmSync(out,{recursive:true,force:true})
 cpSync(source,out,{recursive:true,filter:p=>!excluded.has(relative(source,p))})
+const fusion = process.env.DRAWIO_FUSION_APP
+if (fusion) copyFusion(fusion,out,readFileSync('drawio/VERSION','utf8').trim())
 const scripts = ['mac.js','menu.js','export.js','import.js','drafts.js','cli.js','sync.js','library.js','desktop.js']
 for (const name of scripts) cpSync('src/'+name, out+'/'+name)
 const pdf = 'node_modules/@cantoo/pdf-lib'
@@ -29,6 +32,7 @@ ${scripts.map(name => `<script src="${name}"></script>`).join('\n')}
 const bootstrap = out+'/js/bootstrap.js'
 replace(bootstrap,/App\.main\(\);/,'if(window.cliProfile) window.cliProfile.app=Date.now(); App.main(window.desktopReady);')
 replace(bootstrap,/var mxIsElectron = [^;]+;/,`var mxIsElectron = false;
+${fusion ? "if (!window.desktopCli) urlParams['ui'] = 'fusion';" : ''}
 if (window.cliSvg) urlParams['chrome'] = '0';
 urlParams['dev'] = '0';
 urlParams['pwa'] = '0';

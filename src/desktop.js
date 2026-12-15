@@ -256,6 +256,8 @@
         const cells = graph.getChildVertices(graph.getDefaultParent())
         report(JSON.stringify({
           version: EditorUi.VERSION,
+          fusion: Editor.isSimpleModern() && !!document.querySelector('.geSimpleModern') &&
+            !!document.querySelector('link[rel="stylesheet"][href*="fusion.min.css"]'),
           canvas: [graph.container.clientWidth,graph.container.clientHeight],
           vertices: cells.length,
           rendered: cells.filter(c => graph.view.getState(c)?.shape?.node?.isConnected).length,

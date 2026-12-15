@@ -69,6 +69,20 @@ node src/test/benchmark.mjs "$app"
 - `npm run build` 生成本机临时签名的应用。未使用 Developer ID 签名，未经过 Apple 公证。重新构建后请使用 target 下的新包。
 - 资源检查会核对应用内嵌的文件路径。性能脚本启动应用三次，记录编辑器就绪时间、延迟两秒采样的画布状态和主进程 RSS。RSS 不含独立的 WebKit 进程。
 
+## macOS 新版简约界面 Fusion
+
+公开源码不含 Fusion。默认构建使用公开版界面。若本机已有同版本的官方 macOS 应用，构建时可指定它的路径。
+
+```sh
+export DRAWIO_FUSION_APP="/Volumes/MACSSD/Applications/draw.io.app"
+npm run build
+app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/draw.io Tauri.app"
+node src/test/assets.mjs dist "$app"
+node src/test/benchmark.mjs "$app"
+```
+
+此构建每次启动编辑器时选择 Fusion。命令行导出不指定主题。构建会核对官方签名、版本及资源摘要。验证失败时停止构建。原应用保持不变。请勿将本机提取的资源或生成的应用提交到仓库。使用 `unset DRAWIO_FUSION_APP` 后重新构建可恢复公开版界面。
+
 ## 代码位置
 
 `prepare.mjs` 从子模块筛选离线资源，注入菜单、导入、导出、命令行、文件同步和桌面适配脚本。Rust 入口为 `src-tauri/src/main.rs`。上游共用脚本仍含环境判断。Electron 专用前端文件、旧主进程和打包工具未进入应用。

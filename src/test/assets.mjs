@@ -9,6 +9,10 @@ assert.match(bootstrap, /App\.main\(window\.desktopReady\)/)
 assert.doesNotMatch(bootstrap, /ElectronApp\.js|DesktopLibrary\.js/)
 const required = ['js/app.min.js', 'js/extensions.min.js', 'js/stencils.min.js',
   'math4/es5/drawio-mathjax.min.js', 'resources/dia_zh.txt', 'desktop.js']
+if (process.env.DRAWIO_FUSION_APP) {
+  required.push('js/fusion.min.js','styles/fusion.min.css')
+  assert(bootstrap.includes("if (!window.desktopCli) urlParams['ui'] = 'fusion'"))
+}
 const excluded = ['js/diagramly/ElectronApp.js', 'js/diagramly/DesktopLibrary.js',
   'js/integrate.min.js', 'js/grapheditor/Editor.js', 'mxgraph/src/mxClient.js']
 for (const name of ['menu.js','export.js','import.js','drafts.js','cli.js','mac.js','library.js','sync.js']) {

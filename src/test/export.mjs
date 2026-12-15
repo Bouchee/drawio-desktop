@@ -62,23 +62,34 @@ export async function testExports(ui, invoke) {
     const images = document.querySelectorAll('#desktop-print img')
     check(images.length === 2 && images[0].src !== images[1].src, 'print preview pages')
     ui.hideDialog()
+    // Fusion keeps the previous controls in the DOM until its exit animation finishes.
+    for (let i=0; i<100 && document.querySelector('.desktop-preview'); i++) await new Promise(resolve=>setTimeout(resolve,20))
+    check(!document.querySelector('.desktop-preview'), 'print dialog closed')
     await ui.actions.get('exportPdf').funct()
     if (error) throw error
     const [crop, grid, , , notes, selection, fit, copy] = document.querySelectorAll('.desktop-preview input[type=checkbox]')
     check(!copy.checked, 'PDF must not embed XML by default')
     const [from, to, scale, border, across] = document.querySelectorAll('.desktop-preview input[type=number]')
+    // Exercise the same bubbling event as a user edit.
+    async function refresh(field) {
+      const submit = document.querySelector('.desktop-preview .gePrimaryBtn')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+      check(submit?.disabled, 'preview refresh started')
+      for (let i=0; i<300 && submit.disabled; i++) await new Promise(resolve=>setTimeout(resolve,20))
+      check(!submit.disabled, 'preview refresh finished')
+    }
     fit.checked = true
     across.value = 2
-    await from.parentElement.oninput()
+    await refresh(across)
     check(document.querySelectorAll('#desktop-print img').length === 4, 'fit across two sheets')
     fit.checked = false
     selection.checked = true
-    await from.parentElement.oninput()
+    await refresh(selection)
     check(from.disabled && document.querySelectorAll('#desktop-print img').length === 1, 'selection preview')
     selection.checked = false
     from.value = 2
     crop.checked = true
-    await from.parentElement.oninput()
+    await refresh(crop)
     const [cropped] = document.querySelectorAll('#desktop-print img')
     check(cropped?.naturalWidth < 200 && cropped.naturalHeight < 100, 'cropped preview')
     from.value = 1
@@ -87,7 +98,7 @@ export async function testExports(ui, invoke) {
     border.value = 12
     grid.checked = true
     notes.checked = true
-    await to.parentElement.oninput()
+    await refresh(to)
     const formulaSvg = atob(document.querySelector('#desktop-print img').src.split(',')[1])
     check(formulaSvg.includes('data-mml-node') && formulaSvg.includes('<path'), 'PDF formula SVG')
     copy.checked = true
