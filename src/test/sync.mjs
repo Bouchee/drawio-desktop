@@ -33,6 +33,30 @@ export async function testSync(ui, invoke) {
   let retired = false
   try { await invoke('read_document',{id:source.id}) } catch (e) { retired = String(e).includes('Unknown document') }
   check(retired, 'release failed conversion')
+  // Use native snapshots with the editor's real empty-file and discard paths.
+  for (const data of ['', '<mxGraphModel><root/></mxGraphModel>']) {
+    const entry = await invoke('refresh_document',{id:file().fileHandle.id})
+    const previous = file()
+    const modified = previous.isModified()
+    const confirm = ui.confirm
+    let outcome
+    try {
+      previous.setModified(true)
+      ui.confirm = (...args) => args.at(-1)()
+      await ui.openFileHandle(data,entry.name,new File([data],entry.name),false,{
+        id:entry.id, release:() => invoke('release_document',{id:entry.id})
+      },true,null,() => { outcome = 'error' },() => { outcome = 'cancel' })
+      await new Promise(resolve => setTimeout(resolve,30))
+      check(outcome === (data ? 'cancel' : 'error') && file() === previous, 'empty or cancelled open')
+      let gone = false
+      try { await invoke('read_document',{id:entry.id}) } catch (e) { gone = String(e).includes('Unknown document') }
+      check(gone, 'release unused ordinary document')
+      await invoke('read_document',{id:previous.fileHandle.id})
+    } finally {
+      ui.confirm = confirm
+      previous.setModified(modified)
+    }
+  }
   const handleError = ui.handleError
   const original = file()
   try {

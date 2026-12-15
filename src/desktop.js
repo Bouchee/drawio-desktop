@@ -106,7 +106,7 @@
           return
         }
         const xml = ui.getFileData(true)
-        if (xml === lastXml) return
+        if (file === draftFile && xml === lastXml) return
         await checkpoint({title:file.getTitle() || 'Diagram.drawio',xml})
         draftFile = file
         lastXml = xml
@@ -121,8 +121,8 @@
       const file = ui.getCurrentFile()
       const done = async () => {
         if (file === ui.getCurrentFile() && !file.isModified()) {
-          lastXml = null
           await checkpoint(null)
+          lastXml = null
         }
         success?.()
       }
@@ -169,7 +169,19 @@
         }
         return
       }
-      if (!foreign(name)) return openFileHandle(data,name,file,temp,source,editable,done,error,cancel)
+      if (!foreign(name)) {
+        if (!source?.release) return openFileHandle(data,name,file,temp,source,editable,done,error,cancel)
+        // Opening can wait for a discard prompt or an asynchronous importer.
+        const finish = callback => (...args) => {
+          if (ui.fileLoadedError || ui.getCurrentFile()?.fileHandle !== source) source.release()
+          callback?.(...args)
+        }
+        const fail = finish(error || ((e,title) => ui.handleError(e,title)))
+        try {
+          return await openFileHandle(data,name,file,temp,source,editable,finish(done),fail,finish(cancel))
+        } catch (e) { fail(e) }
+        return
+      }
       try {
         const xml = await window.diagramImport.convert(ui,file,name)
         window.diagramImport.model(xml,name)
@@ -186,7 +198,12 @@
     }
     window.desktopOpen = async entry => {
       const source = handle(entry)
-      if (!pdfName(entry.name) && !foreign(entry.name)) return ui.loadFileSystemEntry(source)
+      if (!pdfName(entry.name) && !foreign(entry.name)) {
+        return ui.loadFileSystemEntry(source,null,(e,title) => {
+          source.release()
+          ui.handleError(e,title)
+        })
+      }
       try {
         if (foreign(entry.name)) return await ui.openFileHandle(null,entry.name,await source.getFile(),true,source)
         const file = await window.readDesktopFile(source)
