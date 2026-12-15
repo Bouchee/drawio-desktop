@@ -1,3 +1,12 @@
+// WebKit may report en-US even when macOS prefers a different language.
+window.systemDiagramLanguage = () => {
+  const tag = (window.desktopLocale || navigator.language).toLowerCase()
+  if (/^zh-(hant|tw|hk|mo)\b/.test(tag)) return 'zh-tw'
+  const base = tag.split('-')[0]
+  if (base === 'nb' || base === 'nn') return 'no'
+  return mxLanguageMap[tag] ? tag : mxLanguageMap[base] ? base : 'en'
+}
+
 window.installMac = ui => {
   const invoke = window.__TAURI__.core.invoke
   const fail = error => ui.handleError({message:String(error)})
@@ -5,6 +14,18 @@ window.installMac = ui => {
   refreshFonts()
   if (window.desktopCli) return
   window.addEventListener('focus', refreshFonts)
+
+  // After loading the bundle, show Automatic for an empty preference.
+  window.mxLanguage = localStorage.getItem('desktop.language') || ''
+  const setLanguage = ui.setAndPersistLanguage.bind(ui)
+  ui.setAndPersistLanguage = value => {
+    const language = value || window.systemDiagramLanguage()
+    setLanguage(language)
+    if (mxSettings.getLanguage() === language) {
+      window.mxLanguage = value || ''
+      localStorage.setItem('desktop.language', window.mxLanguage)
+    }
+  }
 
   const graph = ui.editor.graph
   // Use draw.io's shared resize box for large selections. Recreating individual

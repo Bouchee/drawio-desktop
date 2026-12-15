@@ -1,6 +1,6 @@
 use crate::cli::Args;
 use objc2_app_kit::NSWindow;
-use objc2_foundation::NSString;
+use objc2_foundation::{NSLocale, NSString};
 use std::process::Command;
 use tauri::{Manager, Url, WebviewWindow, WebviewWindowBuilder};
 
@@ -30,6 +30,10 @@ pub fn build(
     let launch = app.state::<Launch>();
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    if let Some(language) = NSLocale::preferredLanguages().firstObject() {
+        let locale = serde_json::Value::String(language.to_string());
+        builder = builder.initialization_script(format!("window.desktopLocale={locale};"));
+    }
     if n < launch.inputs {
         builder =
             builder.initialization_script(format!("window.launchTransform={};", launch.transform));

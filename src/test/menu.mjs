@@ -3,6 +3,12 @@ export async function testMenu(ui, invoke) {
   const layer = graph.getDefaultParent()
   const label = '窗口间复制 🎨'
   const check = (ok, step) => { if (!ok) throw new Error('menu: ' + step) }
+  check(!isLocalStorage && ui.menus.get('language'), 'language menu enabled')
+  ui.actions.get('simpleSettings').funct()
+  const languages = [...document.querySelectorAll('.geDialog select')].find(
+    select => [...select.options].some(option => option.text === '简体中文'))
+  check(languages?.options[0].text === mxResources.get('automatic'), 'Fusion language settings')
+  ui.hideDialog()
   const send = (type, data) => {
     const event = new Event(type, {bubbles: true, cancelable: true})
     Object.defineProperty(event, 'clipboardData', {value: data})
