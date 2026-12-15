@@ -1,3 +1,4 @@
+import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
 import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs'
 import {join} from 'node:path'
@@ -10,7 +11,16 @@ assert.doesNotMatch(bootstrap, /ElectronApp\.js|DesktopLibrary\.js/)
 const required = ['html-export.js','js/app.min.js', 'js/extensions.min.js', 'js/stencils.min.js',
   'math4/es5/drawio-mathjax.min.js', 'resources/dia_zh.txt', 'desktop.js',
   'js/fusion.min.js','styles/fusion.min.css']
-assert(bootstrap.includes("if (!window.desktopCli) urlParams['ui'] = 'fusion'"))
+const themeInit = bootstrap.match(/if \(!window.desktopCli\) \{\s+let theme;[\s\S]*?\n\}/)[0]
+for (const theme of ['kennedy','simple','min','sketch','atlas','fusion','','invalid',null]) {
+  const urlParams = {}
+  const localStorage = {getItem: key => key === '.drawio-config' ? JSON.stringify({ui:theme}) : null}
+  runInNewContext(themeInit,{window:{},urlParams,localStorage})
+  assert.equal(urlParams.ui, !theme || theme === 'invalid' ? 'fusion' : theme)
+}
+const cli = {}
+runInNewContext(themeInit,{window:{desktopCli:true},urlParams:cli})
+assert.equal(cli.ui,undefined)
 const excluded = ['js/diagramly/ElectronApp.js', 'js/diagramly/DesktopLibrary.js',
   'js/integrate.min.js', 'js/grapheditor/Editor.js', 'mxgraph/src/mxClient.js']
 for (const name of ['preferences.js','menu.js','export.js','import.js','drafts.js','cli.js','mac.js','library.js','sync.js']) {

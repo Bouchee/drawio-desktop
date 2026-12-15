@@ -65,7 +65,12 @@ replace(fusion,/u\.insertTemplateEnabled&&!u\.isOffline\(\)/g,'u.insertTemplateE
 replace(fusion,/h\.isOffline\(\)(?=\|\|\(this.simpleEmbedItem)/,'window.desktopCli')
 replace(bootstrap,/App\.main\(\);/,'if(window.cliProfile) window.cliProfile.app=Date.now(); App.main(window.desktopReady);')
 replace(bootstrap,/var mxIsElectron = [^;]+;/,`var mxIsElectron = false;
-if (!window.desktopCli) urlParams['ui'] = 'fusion';
+if (!window.desktopCli) {
+    let theme;
+    try { theme = JSON.parse(localStorage.getItem('.drawio-config'))?.ui; }
+    catch { /* Keep the default if settings are unreadable. */ }
+    urlParams['ui'] = ['kennedy','simple','min','sketch','atlas'].includes(theme) ? theme : 'fusion';
+}
 urlParams['contrast'] = '0';
 if (window.cliSvg) urlParams['chrome'] = '0';
 urlParams['dev'] = '0';
@@ -77,6 +82,7 @@ if(window.cliProfile) window.cliProfile.bootstrap=Date.now();
 mxscript('js/PreConfig.js', function() {
     mxscript('js/app.min.js', function() {
         if (!window.desktopCli) {
+            Editor.fusionThemeOffered = true;
             Editor.isSettingsEnabled = () => true;
             App.initPluginCallback();
             EditorUi.prototype.isScratchpadEnabled = () => true;
