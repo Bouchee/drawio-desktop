@@ -49,7 +49,17 @@ export async function testSync(ui, invoke) {
     await merge()
     check(!error && file().isModified() && cell('a').value === 'Local' &&
       cell('b').value === 'Remote', 'disjoint changes merged '+error)
+    const before = await file().fileHandle.getFile()
+    rejected = false
+    try { await invoke('write_document',{id:file().fileHandle.id,data:btoa('wrong'),text:'wrong'}) }
+    catch { rejected = true }
+    check(rejected, 'ambiguous payload rejected')
     await new Promise(resolve => ui.saveFile(false,resolve))
+    const after = await file().fileHandle.getFile()
+    const saved = await invoke('read_document',{id:file().fileHandle.id})
+    check(after !== before && after.lastModified === saved.modified &&
+      await after.text() === new TextDecoder().decode(Uint8Array.from(atob(saved.data), c => c.charCodeAt(0))),
+      'descriptor reflects the committed bytes')
     check(!file().isModified(), 'save merged')
     await window.desktopMenu('recoverBackup')
     check(!file().fileHandle && file().isModified() && cell('a').value === 'A' &&

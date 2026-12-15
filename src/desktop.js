@@ -14,17 +14,23 @@
   function handle(entry) {
     if (!entry) throw new DOMException('Cancelled', 'AbortError')
     const {id, name} = entry
+    // A handle has one immutable baseline. Synchronization registers a new handle.
+    let descriptor
+    const describe = (bytes, modified) => new File([bytes], name,
+      {lastModified: modified, type: /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : pdfName(name) ? 'application/pdf' : ''})
     return {
       kind: 'file', name, id,
       async queryPermission() { return 'granted' },
       async isSameEntry(other) { return other.id === id },
       async getFile(library = false) {
-        const {data, modified} = await invoke('read_document', {id,library:library === true})
-        return new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name,
-          {lastModified: modified, type: /\.png$/i.test(name) ? 'image/png' : /\.svg$/i.test(name) ? 'image/svg+xml' : /\.pdf$/i.test(name) ? 'application/pdf' : ''})
+        if (!descriptor) {
+          const {data, modified} = await invoke('read_document', {id,library:library === true})
+          descriptor ??= describe(Uint8Array.from(atob(data), c => c.charCodeAt(0)), modified)
+        }
+        return descriptor
       },
       async createWritable() {
-        let data
+        let payload, content
         return {
           async write(value) {
             if (pdfName(name) && typeof value === 'string') {
@@ -33,10 +39,16 @@
               }
               value = await editorUi.desktopPdf({embed:true,xml:value,restore:true})
             }
-            data = (await asUrl(new Blob([value]))).split(',')[1]
+            content = value
+            payload = typeof value === 'string' ? {text:value}
+              : {data:(await asUrl(new Blob([value]))).split(',')[1]}
           },
-          async close() { await invoke('write_document', {id, data}) },
-          async abort() { data = undefined }
+          async close() {
+            const modified = await invoke('write_document', {id, ...payload})
+            // Keep first reads on the native path for recent-file registration.
+            if (descriptor) descriptor = describe(content, modified)
+          },
+          async abort() { payload = content = undefined }
         }
       }
     }

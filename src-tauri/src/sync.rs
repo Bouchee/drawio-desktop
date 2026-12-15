@@ -276,14 +276,20 @@ pub(crate) fn read_document(
 #[tauri::command]
 pub(crate) fn write_document(
     id: usize,
-    data: String,
+    data: Option<String>,
+    text: Option<String>,
     window: WebviewWindow,
     store: State<Store>,
-) -> Result<(), String> {
-    let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
+) -> Result<u64, String> {
+    let bytes = match (data, text) {
+        (None, Some(text)) => text.into_bytes(),
+        (Some(data), None) => STANDARD.decode(data).map_err(|e| e.to_string())?,
+        _ => return Err("Expected exactly one document payload".into()),
+    };
     let mut map = store.lock().unwrap();
     let doc = editor(&mut map, &window)?.document(id)?;
-    doc.save(&bytes).map_err(|e| e.to_string())
+    doc.save(&bytes).map_err(|e| e.to_string())?;
+    Ok(doc.modified)
 }
 #[tauri::command]
 pub(crate) fn changed(
