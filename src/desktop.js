@@ -63,6 +63,19 @@
       }
     }
     window.desktopOpen = entry => ui.loadFileSystemEntry(handle(entry))
+    let warned
+    setInterval(async () => {
+      const file = ui.getCurrentFile()
+      const id = file?.fileHandle?.id
+      if (id == null || file.savingFile || warned === id) return
+      try {
+        if (!await invoke('changed', {id})) return
+      } catch (error) { report(error) }
+      if (ui.getCurrentFile()?.fileHandle?.id === id && warned !== id) {
+        warned = id
+        ui.showError('磁盘文件已更改或不可用', '请另存为副本，避免覆盖外部修改。', '知道了')
+      }
+    }, 1500)
     window.desktopClose = async () => {
       const file = ui.getCurrentFile()
       if (file?.savingFile) return
