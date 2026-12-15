@@ -1,0 +1,66 @@
+# Building on Apple Silicon
+
+## Prerequisites
+
+- An Apple Silicon Mac with Xcode Command Line Tools, Git, Rust stable and Node.js with npm.
+- The official [draw.io 32.8.0 macOS app](https://github.com/jgraph/drawio-desktop/releases/tag/v32.8.0).
+  Copy `draw.io.app` from the disk image to `/Applications`.
+
+The public editor sources omit the Fusion theme. The build verifies the official
+app's signature, version and resource hashes before copying the required frontend
+files into the local build. The source release contains no extracted Fusion files.
+If the official app is elsewhere, set `DRAWIO_FUSION_APP` to its full `.app` path.
+
+## Get the source
+
+Choose one method. Both use the same upstream editor revision.
+
+### Git checkout
+
+```sh
+git clone --branch tauri-v32.8.0-preview.1 --recurse-submodules --shallow-submodules \
+  https://github.com/Bouchee/drawio-desktop.git
+cd drawio-desktop
+```
+
+### Release archive
+
+Download the named source archive, `BUILD.md` and `SHA256SUMS` from the
+[preview release](https://github.com/Bouchee/drawio-desktop/releases/tag/tauri-v32.8.0-preview.1)
+into the same directory. GitHub's automatic archives have different checksums.
+The archive omits the editor submodule. Fetch it after extraction.
+
+```sh
+shasum -a 256 -c SHA256SUMS
+tar -xzf drawio-tauri-32.8.0-preview.1-source.tar.gz
+cd drawio-tauri-32.8.0-preview.1
+git clone --depth 1 --branch v32.8.0 https://github.com/jgraph/drawio.git drawio
+```
+
+## Build and run
+
+Run from the project root. Check the editor revision before building.
+
+```sh
+test "$(git -C drawio rev-parse HEAD)" = 87d742c0a2dd2b730fac6a19d1896434367b6dbd || exit 1
+npm ci
+npm run build
+app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/draw.io Tauri.app"
+node src/test/assets.mjs dist "$app"
+open "$app"
+```
+
+The local build uses an ad hoc signature and has no Apple notarization.
+Use `npm start` to run a development build.
+
+## Verification
+
+```sh
+npm test
+npm run smoke
+node src/test/cli.mjs "$app/Contents/MacOS/drawio-tauri"
+```
+
+The window and export tests require a macOS desktop session. The smoke test
+opens temporary diagrams, uses a private pasteboard and terminates a test process
+to verify draft recovery. It substitutes file pickers and close confirmations.
