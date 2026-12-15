@@ -1,0 +1,41 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["dmgbuild==2.0.0"]
+# ///
+"""Package the Apple Silicon app with a fixed Finder layout."""
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import dmgbuild
+
+config = json.loads(Path("src-tauri/tauri.conf.json").read_text())
+name = config["productName"]
+app = Path("src-tauri/target/aarch64-apple-darwin/release/bundle/macos") / f"{name}.app"
+release = Path("release")
+release.mkdir(exist_ok=True)
+filename = f"drawio-tauri-{config['version']}-macos-arm64.dmg"
+subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
+
+# Write the Finder metadata directly so the layout does not depend on Apple Events.
+with TemporaryDirectory(dir=release) as tmp:
+    image = Path(tmp).resolve() / filename
+    dmgbuild.build_dmg(str(image), name, settings={
+        "format": "UDZO",
+        "files": [str(app.resolve())],
+        "symlinks": {"Applications": "/Applications"},
+        "icon": "src-tauri/icons/icon.icns",
+        "background": "src-tauri/icons/dmg-background.png",
+        "window_rect": ((160, 140), (660, 400)),
+        "icon_locations": {app.name: (180, 171), "Applications": (480, 171)},
+        "icon_size": 112,
+        "text_size": 14,
+    })
+    subprocess.run(["hdiutil", "verify", "-quiet", image], check=True)
+    with image.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    image.replace(release / filename)
+    (release / (filename + ".sha256")).write_text(f"{digest}  {filename}\n")
+    print(f"Created {release / filename} and its SHA-256 checksum")

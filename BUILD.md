@@ -11,9 +11,13 @@ app's signature, version and resource hashes before copying the required fronten
 files into the local build. The source release contains no extracted Fusion files.
 If the official app is elsewhere, set `DRAWIO_FUSION_APP` to its full `.app` path.
 
+The current branch also requires [uv](https://docs.astral.sh/uv/) for DMG packaging.
+It runs the pinned version of dmgbuild in an isolated environment.
+
 ## Get the source
 
-Choose one method. Both use the same upstream editor revision.
+For the current branch, follow the [README](README.md). The two methods below
+reproduce Preview 1, which builds the application bundle only.
 
 ### Git checkout
 
@@ -52,6 +56,21 @@ open "$app"
 
 The local build uses an ad hoc signature and has no Apple notarization.
 Use `npm start` to run a development build.
+
+## Disk image (current branch)
+
+`npm run build` creates both the app bundle and a compressed disk image.
+To package an existing release build again, run `npm run postbuild`.
+
+```sh
+cd release
+shasum -a 256 -c drawio-tauri-32.8.0-macos-arm64.dmg.sha256
+open drawio-tauri-32.8.0-macos-arm64.dmg
+cd ..
+```
+
+Drag the application to Applications and eject the volume.
+The disk image contains local Fusion resources. Keep it out of public source releases.
 
 ## Verification
 

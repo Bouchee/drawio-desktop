@@ -8,7 +8,7 @@ recovery, native menus and command-line exports.
 
 ## Build
 
-Install Xcode Command Line Tools, Rust stable and Node.js with npm. Copy the
+Install Xcode Command Line Tools, Rust stable, Node.js with npm and [uv](https://docs.astral.sh/uv/). Copy the
 [official draw.io 32.8.0 app](https://github.com/jgraph/drawio-desktop/releases/tag/v32.8.0)
 to `/Applications`. The build reads Fusion resources from the signed app.
 The finished client runs independently of Electron.
@@ -18,8 +18,10 @@ git clone --recurse-submodules --shallow-submodules https://github.com/Bouchee/d
 cd drawio-desktop
 npm ci
 npm run build
-open "src-tauri/target/aarch64-apple-darwin/release/bundle/macos/draw.io Tauri.app"
+open release/drawio-tauri-32.8.0-macos-arm64.dmg
 ```
+
+Drag **draw.io Tauri** to **Applications**. The disk image and its SHA-256 checksum are in `release/`.
 
 For a release archive or a custom app location, see [BUILD.md](BUILD.md).
 
