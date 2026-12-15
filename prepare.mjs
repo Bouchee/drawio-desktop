@@ -34,10 +34,13 @@ replace(out+'/index.html',/<script src="js\/bootstrap\.js">/,`<meta http-equiv="
 ${scripts.map(name => `<script src="${name}"></script>`).join('\n')}
 <script src="js/bootstrap.js">`)
 const bootstrap = out+'/js/bootstrap.js'
-// Keep browser document storage off. Only enable editor preferences and the
+// Keep browser document storage off. Enable local configuration, preferences and the
 // local scratchpad. Assert the upstream guards still exist after upgrades.
 const editor = out+'/js/app.min.js'
 const allowDesktop = '(isLocalStorage||!window.desktopCli)'
+// Enable both the configuration dialog and its startup reader.
+replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\?\w+\.actions\.addAction\("configuration\.\.\.")/,allowDesktop)
+replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\)\{var \w+=localStorage\.getItem\(Editor\.configurationKey\))/,allowDesktop)
 replace(editor,/isLocalStorage(?=\)\{\w+\.updateOfflineLanguages\(\))/,allowDesktop)
 replace(editor,/isLocalStorage(?=&&\s*"undefined"!==typeof JSON\)try\{delete mxSettings\.settings\.isNew)/,allowDesktop)
 replace(editor,/isLocalStorage(?=&&\s*"undefined"!==typeof JSON&&mxSettings\.parse)/,allowDesktop)

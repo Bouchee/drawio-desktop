@@ -2,6 +2,21 @@ window.installExports = ui => {
   const invoke = window.__TAURI__.core.invoke
   const fail = error => ui.handleError({message: error?.message || String(error)})
 
+  // WKWebView falls back to PNG when asked for WebP.
+  if (!Editor.webpSupported) {
+    const saveCanvas = ui.saveCanvas.bind(ui)
+    ui.saveCanvas = (canvas, xml, format, ignorePageName, dpi) => {
+      if (format !== 'webp') return saveCanvas(canvas, xml, format, ignorePageName, dpi)
+      const filename = ui.getBaseFilename(ignorePageName) + '.webp'
+      const {width, height} = canvas
+      if (width > 16383 || height > 16383) throw Error(mxResources.get('drawingTooLarge'))
+      const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data
+      invoke('encode_webp', pixels.buffer, {headers:{width:String(width), height:String(height)}})
+        .then(data => ui.saveData(filename, 'webp', data, 'image/webp', true)).catch(fail)
+    }
+    Editor.webpSupported = true
+  }
+
   // CoreGraphics can map a shared PingFang glyph to a Kangxi radical instead of the
   // source character (e.g. 文 → ⽂). Correct only unambiguous single-code mappings.
   function restoreSearchText(pdf, svg) {

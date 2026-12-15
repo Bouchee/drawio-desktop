@@ -252,6 +252,7 @@ fn main() {
             menu::copy_png,
             menu::update_menu,
             export::local_fonts,
+            export::encode_webp,
             export::print_preview,
             #[cfg(debug_assertions)]
             menu::test_select_all,

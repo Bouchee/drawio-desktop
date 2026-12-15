@@ -13,6 +13,7 @@ export async function testMenu(ui, invoke) {
   const languages = [...document.querySelectorAll('.geDialog select')].find(
     select => [...select.options].some(option => option.text === '简体中文'))
   check(languages?.options[0].text === mxResources.get('automatic'), 'Fusion language settings')
+  check(document.querySelector('.geDialog').textContent.toLowerCase().includes(mxResources.get('spellCheck').toLowerCase()), 'Fusion spell checker')
   ui.hideDialog()
   const send = (type, data) => {
     const event = new Event(type, {bubbles: true, cancelable: true})
@@ -60,6 +61,20 @@ export async function testMenu(ui, invoke) {
     } finally { ui.handleError = handleError }
     await invoke('report',{message:'PASS focus fonts and external link policy'})
     const cell = graph.insertVertex(layer, null, label, 20, 20, 140, 45)
+    const spell = ui.actions.get('spellCheck')
+    const previous = localStorage.getItem('desktop.spellCheck')
+    try {
+      for (const enabled of [false, true]) {
+        if (spell.isSelected() !== enabled) spell.funct()
+        graph.startEditingAtCell(cell)
+        check(graph.cellEditor.textarea.spellcheck === enabled, 'label spellcheck')
+        check(localStorage.getItem('desktop.spellCheck') === (enabled ? '1' : '0'), 'persist spellcheck')
+        graph.stopEditing(true)
+      }
+    } finally {
+      if (previous == null) localStorage.removeItem('desktop.spellCheck')
+      else localStorage.setItem('desktop.spellCheck', previous)
+    }
     await select(cell)
     const extra = Array.from({length:49},(_,i) =>
       graph.insertVertex(layer,null,'zoom'+i,190 + i%7*60,20 + Math.floor(i/7)*40,50,30))

@@ -20,6 +20,9 @@ try {
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({build:{frontendDist:web}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
   assert.equal(build.status,0)
+  // Keep WebKit preferences and configuration out of the installed app.
+  process.env.CFFIXED_USER_HOME = dir
+  process.env.HOME = dir
   if (!process.argv.includes('--windows')) {
     const binary='src-tauri/target/smoke/drawio-tauri'
     function checkRun(args,pattern) {
@@ -28,6 +31,11 @@ try {
       assert.equal(result.status,0)
       assert.match(result.stderr,pattern)
       return result.stderr
+    }
+    for (const step of ['write','read']) {
+      const path = dir+'/config-'+step+'.drawio'
+      writeFileSync(path,readFileSync(file))
+      checkRun([path],new RegExp('PASS config '+step))
     }
     checkLibraries(dir,checkRun)
     const launch = dir+'/启动布局.drawio'
@@ -149,6 +157,28 @@ function test(testExports,testMenu,testSync,testLibrary) {
       await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
       const graph=ui.editor.graph
       const parent=graph.getDefaultParent()
+      if (f?.fileHandle?.name === 'config-write.drawio') {
+        ui.actions.get('simpleSettings').funct()
+        const visible = document.querySelector('.geDialog').innerText.includes(mxResources.get('configuration'))
+        ui.hideDialog()
+        ui.actions.get('configuration').funct()
+        const controls = [...document.querySelectorAll('.geDialog div')].find(el=>el.configControls).configControls
+        controls.jsonTab.click()
+        controls.textarea.value = '{"defaultEdgeLength":137}'
+        controls.textarea.dispatchEvent(new Event('input'))
+        ui.alert = () => {}
+        controls.apply.click()
+        await new Promise(resolve=>setTimeout(resolve,800))
+        if (visible && JSON.parse(localStorage.getItem(Editor.configurationKey))?.defaultEdgeLength === 137)
+          await invoke('report',{message:'PASS config write'})
+        return invoke('close_editor')
+      }
+      if (f?.fileHandle?.name === 'config-read.drawio') {
+        await invoke("report",{message:JSON.stringify({stored:localStorage.getItem(Editor.configurationKey),edge:graph.defaultEdgeLength,prototype:Graph.prototype.defaultEdgeLength})})
+        if (graph.defaultEdgeLength === 137) await invoke('report',{message:'PASS config read'})
+        localStorage.removeItem(Editor.configurationKey)
+        return invoke('close_editor')
+      }
       if(f?.fileHandle?.name==='启动布局.drawio'){
         const cell = id => graph.model.getCell(id)
         if(cell('edge')?.geometry && cell('a').geometry.y !== cell('b').geometry.y) {

@@ -17,6 +17,31 @@ use tauri::WebviewWindow;
 use tokio::sync::mpsc;
 
 #[tauri::command]
+pub async fn encode_webp(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let dimension = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok()?.parse::<u32>().ok())
+            .filter(|n| (1..=16383).contains(n))
+            .ok_or("Invalid WebP dimensions")
+    };
+    let width = dimension("width")?;
+    let height = dimension("height")?;
+    let tauri::ipc::InvokeBody::Raw(rgba) = request.body() else {
+        return Err("Expected RGBA pixels".into());
+    };
+    if rgba.len() != (width * height * 4) as usize {
+        return Err("Invalid RGBA buffer".into());
+    }
+    let mut bytes = Vec::new();
+    image_webp::WebPEncoder::new(&mut bytes)
+        .encode(rgba, width, height, image_webp::ColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    Ok(STANDARD.encode(bytes))
+}
+
+#[tauri::command]
 pub fn local_fonts() -> Result<Vec<String>, String> {
     let main = MainThreadMarker::new().ok_or("AppKit requires the main thread")?;
     let families = NSFontManager::sharedFontManager(main).availableFontFamilies();

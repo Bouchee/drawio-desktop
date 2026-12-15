@@ -34,6 +34,24 @@ window.installMac = ui => {
   }
 
   const graph = ui.editor.graph
+  const spellEnabled = () => localStorage.getItem('desktop.spellCheck') !== '0'
+  const updateSpellCheck = () => {
+    if (graph.cellEditor.textarea) graph.cellEditor.textarea.spellcheck = spellEnabled()
+  }
+  graph.addListener(mxEvent.EDITING_STARTED, updateSpellCheck)
+  const spell = ui.actions.addAction('spellCheck', () => {
+    localStorage.setItem('desktop.spellCheck', spellEnabled() ? '0' : '1')
+    updateSpellCheck()
+  })
+  spell.setToggleAction(true)
+  spell.setSelectedCallback(spellEnabled)
+  const extras = ui.menus.get('extras')
+  const populate = extras.funct
+  extras.funct = function(menu, parent) {
+    populate.apply(this, arguments)
+    ui.menus.addMenuItem(menu, 'spellCheck', parent)
+  }
+
   // Use draw.io's shared resize box for large selections. Recreating individual
   // sizers on zoom and undo dominates WebKit redraw time. Honor explicit settings.
   const sharedHandles = graph.isMultiSelectionHandlesEnabled.bind(graph)
