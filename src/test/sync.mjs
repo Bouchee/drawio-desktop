@@ -23,6 +23,16 @@ export async function testSync(ui, invoke) {
   let rejected = false
   try { await invoke('open_recent',{path: paths[0]+'.not-registered'}) } catch { rejected = true }
   check(rejected, 'unknown path refused')
+  const bad = new File(['graph TD\nA[',new Uint8Array([255]),'] --> B'],'invalid.mmd')
+  const source = await invoke('refresh_document',{id:file().fileHandle.id})
+  let decodingError
+  await ui.openFileHandle(null,bad.name,bad,true,{
+    id:source.id, release:() => invoke('release_document',{id:source.id})
+  },null,null,e => { decodingError = e })
+  check(decodingError instanceof TypeError, 'reject malformed UTF-8 before conversion')
+  let retired = false
+  try { await invoke('read_document',{id:source.id}) } catch (e) { retired = String(e).includes('Unknown document') }
+  check(retired, 'release failed conversion')
   const handleError = ui.handleError
   const original = file()
   try {

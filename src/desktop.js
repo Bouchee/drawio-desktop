@@ -151,11 +151,10 @@
     }
     window.readDesktopFile = async fileHandle => {
       const desc = await fileHandle.getFile()
-      const xml = Editor.extractGraphModelFromPdf(await asUrl(desc))
-      if (!xml) throw new Error('该 PDF 未包含可编辑的 draw.io 图纸')
+      const xml = window.diagramImport.pdf(await asUrl(desc))
       return new LocalFile(ui,xml,desc.name,false,fileHandle,desc,true)
     }
-    const foreign = name => /\.(vsdx|mmd|mermaid)$/i.test(name)
+    const {foreign} = window.diagramImport
     const openFileHandle = ui.openFileHandle.bind(ui)
     ui.openFileHandle = async (data,name,file,temp,source,editable,done,error,cancel) => {
       if (source?.id != null && /^\s*(?:<\?xml[^>]*>\s*)?<mxlibrary\b/.test(data)) {
@@ -171,15 +170,8 @@
       }
       if (!foreign(name)) return openFileHandle(data,name,file,temp,source,editable,done,error,cancel)
       try {
-        let xml
-        if (EditorUi.isVisioFilename(name)) {
-          xml = await new Promise((resolve,reject) => ui.importVisio(file,resolve,reject,name))
-        } else {
-          const text = await file.text()
-          const model = await new Promise((resolve,reject) => ui.parseMermaidDiagram(text,null,resolve,reject))
-          xml = ui.createMermaidPageXml(model)
-        }
-        if (!xml || !Editor.extractGraphModel(mxUtils.parseXml(xml).documentElement,true)) throw Error('无法导入 ' + name)
+        const xml = await window.diagramImport.convert(ui,file,name)
+        window.diagramImport.model(xml,name)
         ui.spinner.stop()
         // Converted XML must never autosave over a source file.
         ui.openLocalFile(xml,name.replace(/\.[^.]+$/,'.drawio'),true,null,null,null,done,cancel)

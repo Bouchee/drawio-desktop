@@ -22,19 +22,11 @@ window.renderCli = async (ui, job) => {
 
   async function readDiagram() {
     if (/\.png$/i.test(name)) return ui.extractGraphModelFromPng('data:image/png;base64,' + data)
-    if (/\.pdf$/i.test(name)) return Editor.extractGraphModelFromPdf('data:application/pdf;base64,' + data)
-    if (EditorUi.isVisioFilename(name)) {
-      const file = new File([decode(data)], name)
-      return new Promise((resolve, reject) => ui.importVisio(file, resolve, reject, name))
+    if (/\.pdf$/i.test(name)) return window.diagramImport.pdf('data:application/pdf;base64,' + data)
+    if (window.diagramImport.foreign(name)) {
+      return window.diagramImport.convert(ui,new File([decode(data)],name),name,job.mermaidImage)
     }
     const text = new TextDecoder('utf-8', {fatal:true}).decode(decode(data))
-    if (/\.(mmd|mermaid)$/i.test(name)) {
-      const xml = await new Promise((resolve, reject) => {
-        if (job.mermaidImage) ui.parseMermaidImage(text, resolve, reject)
-        else ui.parseMermaidDiagram(text, null, resolve, reject)
-      })
-      return ui.createMermaidPageXml(xml)
-    }
     if (/\.csv$/i.test(name)) {
       // CSV inserts into the open graph, so clear the previous batch item first.
       ui.setFileData('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
@@ -45,9 +37,7 @@ window.renderCli = async (ui, job) => {
     return text
   }
 
-  const input = await readDiagram()
-  const node = input && Editor.extractGraphModel(mxUtils.parseXml(input).documentElement, true)
-  if (!node) throw Error('Missing draw.io diagram in ' + name)
+  const node = window.diagramImport.model(await readDiagram(),name)
   const pages = node.nodeName === 'mxfile' ? Array.from(node.getElementsByTagName('diagram')) : [node]
   const from = job.from ?? 1
   const to = job.to ?? (job.allPages || (format === 'xml' && job.from == null) ? pages.length : from)
