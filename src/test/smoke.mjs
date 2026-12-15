@@ -19,6 +19,14 @@ try {
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
   assert.equal(build.status,0)
   if (!process.argv.includes('--windows')) {
+    const discard=dir+'/放弃.drawio'
+    const original=readFileSync(file)
+    writeFileSync(discard,original)
+    const closed=spawnSync('src-tauri/target/smoke/drawio-tauri',[discard],{encoding:'utf8',timeout:25000})
+    console.log(closed.stderr)
+    assert.equal(closed.status,0)
+    assert.match(closed.stderr,/PASS delayed discard/)
+    assert.deepEqual(readFileSync(discard),original)
     const exportFile=dir+'/导出.drawio'
     writeFileSync(exportFile,readFileSync(file))
     const result=spawnSync('src-tauri/target/smoke/drawio-tauri',[exportFile],{encoding:'utf8',timeout:45000})
@@ -30,7 +38,11 @@ try {
       const run = spawnSync('src-tauri/target/smoke/drawio-tauri',stage==='blank'?[]:[file],{encoding:'utf8',timeout:15000})
       console.log(run.stderr)
       assert.equal(run.status,0)
-      assert.match(run.stderr,new RegExp('PASS '+stage))
+      if (stage==='written') {
+        assert.match(run.stderr,/closing with save/)
+        assert.match(readFileSync(file,'utf8'),/Tauri 中文/)
+        console.log('PASS written')
+      } else assert.match(run.stderr,new RegExp('PASS '+stage))
       assert.match(readFileSync(file,'utf8'),/mxfile|mxGraphModel/)
     }
     const before = readFileSync(dir+'/.回读.drawio.bkp')
@@ -87,6 +99,16 @@ function test(testExports,testMenu) {
       await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
       const graph=ui.editor.graph
       const parent=graph.getDefaultParent()
+      if(f?.fileHandle?.name==='放弃.drawio'){
+        ui.editor.autosave=true
+        graph.insertVertex(parent,null,'discard me',40,40,140,70)
+        window.testChoice=new Promise(resolve=>setTimeout(async()=>{
+          await invoke('report',{message:f.isModified()?'PASS delayed discard':'FAIL saved during prompt'})
+          resolve('discard')
+        },f.autosaveDelay+800))
+        await window.desktopClose()
+        return
+      }
       if(f?.fileHandle?.name==='导出.drawio'){
         ui.editor.autosave=false
         try { await testExports(ui,invoke) }
@@ -131,7 +153,8 @@ function test(testExports,testMenu) {
         await window.desktopClose()
         await new Promise(resolve => setTimeout(resolve,200))
         if(called && f.isModified() && !f.fileHandle) await invoke('report',{message:'PASS blank'})
-        await invoke('close_editor')
+        window.testChoice='discard'
+        await window.desktopClose()
         return
       }
       if(f?.fileHandle?.name!=='回读.drawio') return
@@ -160,8 +183,10 @@ function test(testExports,testMenu) {
         }
       } else {
         g.insertVertex(g.getDefaultParent(),null,'Tauri 中文',40,40,140,70)
-        await new Promise(resolve=>ui.saveFile(false,resolve))
-        await invoke('report',{message:'PASS written'})
+        window.testChoice='save'
+        await invoke('report',{message:'closing with save'})
+        await window.desktopClose()
+        return
       }
       await invoke('close_editor')
     },2000)

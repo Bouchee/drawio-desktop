@@ -122,7 +122,18 @@
         const file = ui.getCurrentFile()
         if (file?.savingFile) return
         if (file?.isModified()) {
-          const choice = await invoke('close_choice',{title:file.getTitle() || 'Diagram.drawio'})
+          // An outstanding autosave must not commit changes while the user considers Discard.
+          const resume = file.autosaveThread != null
+          file.clearAutosave()
+          let choice
+          try {
+            const title = file.getTitle() || 'Diagram.drawio'
+            await checkpoint({title,xml:ui.getFileData(true)})
+            choice = await invoke('close_choice',{title})
+          } finally {
+            if (resume && choice !== 'save' && choice !== 'discard' &&
+                file === ui.getCurrentFile() && file.isModified()) file.fileChanged(false)
+          }
           if (file !== ui.getCurrentFile()) return
           if (choice === 'save') {
             ui.saveFile(false, () => {
