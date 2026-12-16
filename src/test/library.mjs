@@ -44,7 +44,9 @@ export async function testLibrary(ui,invoke) {
   if (!ext && !item) return false
   if (!item?.file.desktopSource || !ui.sidebar.palettes[item.file.getHash()]) throw Error('palette missing')
   if (!ext) {
-    await invoke('report',{message:'PASS A8 open library'})
+    const result = window.desktopLive('get_active_document',{})
+    if (result.error || !result.revision) throw Error('live library startup: '+JSON.stringify(result))
+    await invoke('report',{message:'PASS A8 open library and live readiness'})
     await invoke('close_editor')
     return true
   }

@@ -31,18 +31,20 @@ try {
   process.env.HOME = dir
   if (!process.argv.includes('--windows')) {
     const binary='src-tauri/target/smoke/drawio-tauri'
-    function checkRun(args,pattern) {
-      const result=spawnSync(binary,args,{encoding:'utf8',timeout:45000})
+    function checkRun(args,pattern,home=dir) {
+      const result=spawnSync(binary,args,{encoding:'utf8',timeout:45000,env:{...process.env,HOME:home,CFFIXED_USER_HOME:home}})
       console.log(result.stderr)
       assert.equal(result.status,0)
       assert.match(result.stderr,pattern)
       return result.stderr
     }
     checkLibraries(dir,checkRun)
+    // WebKit can exit before persisting the removal of zoomWheel:false.
+    const configHome = mkdtempSync(resolve(dir,'config-'))
     for (const step of ['write','read','preferences','restart']) {
       const path = dir+'/config-'+step+'.drawio'
       writeFileSync(path,readFileSync(file))
-      checkRun([path],new RegExp('PASS config '+step))
+      checkRun([path],new RegExp('PASS config '+step), ['write','read'].includes(step) ? configHome : dir)
     }
     const copySource = dir+'/copy-source.drawio'
     writeFileSync(copySource,readFileSync(file))
@@ -97,6 +99,7 @@ try {
     assert.equal(closed.status,0)
     assert.match(closed.stderr,/PASS close resumes autosave/)
     assert.match(closed.stderr,/PASS delayed discard/)
+    assert.match(closed.stderr,/PASS live guard close choice/)
     assert.match(closed.stderr,/PASS discard without save/)
     assert.deepEqual(readFileSync(discard),original)
     const exportFile=dir+'/导出.drawio'
@@ -162,6 +165,14 @@ try {
 } finally {rmSync(dir,{recursive:true,force:true})}
 
 function test(testExports,testMenu,testSync,testLibrary) {
+  window.checkLiveBusy = stage => {
+    const {revision} = window.desktopLive('get_active_document',{})
+    const response = window.desktopLive('insert_cells',{
+      revision,cells:[{x:0,y:0,label:'unexpected write'}]
+    },Date.now()+3000)
+    if (!revision || response.error !== 'Editor busy or read-only') throw Error('live write guard: '+stage+' '+JSON.stringify(response))
+    return window.__TAURI__.core.invoke('report',{message:'PASS live guard '+stage})
+  }
   const ready=window.desktopReady
   window.desktopReady=ui=>{
     ready(ui)
@@ -357,7 +368,9 @@ function test(testExports,testMenu,testSync,testLibrary) {
           release:()=>{released++}
         })
         f.handleFileError=()=>ui.spinner.stop()
-        const saved=await ui.saveFile(true)
+        const saving=ui.saveFile(true)
+        await window.checkLiveBusy('save as')
+        const saved=await saving
         f.handleFileError=fail
         window.showSaveFilePicker=picker
         if(saved || released!==1 || f.fileHandle!==handle || f.desc!==descriptor || f.getTitle()!==title || !f.isModified())
@@ -408,6 +421,7 @@ function test(testExports,testMenu,testSync,testLibrary) {
         if (f.autosaveThread == null || !f.isModified()) throw Error('autosave stopped after cancelled save')
         await invoke('report',{message:'PASS close resumes autosave'})
         window.testChoice=new Promise(resolve=>setTimeout(async()=>{
+          await window.checkLiveBusy('close choice')
           await invoke('report',{message:f.isModified()?'PASS delayed discard':'FAIL saved during prompt'})
           resolve('discard')
         },f.autosaveDelay+800))
@@ -509,11 +523,15 @@ function test(testExports,testMenu,testSync,testLibrary) {
       const g=ui.editor.graph
       if(g.getChildVertices(g.getDefaultParent()).some(c=>c.value==='Tauri 中文')) {
         if(g.getChildVertices(g.getDefaultParent()).length===2) {
+          // Start at a discrete zoom stop regardless of the previously fitted scale.
+          window.desktopPrecise=false
+          g.zoomTo(1)
           const rect=g.container.getBoundingClientRect()
           const clientX=rect.left+rect.width/2, clientY=rect.top+rect.height/2
           const canvas=document.elementFromPoint(clientX,clientY)
+          let unconsumed
           const wheel=async (target,deltaY,altKey=false)=>{
-            target.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX,clientY,deltaY,altKey}))
+            unconsumed=target.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX,clientY,deltaY,altKey}))
             await new Promise(resolve=>setTimeout(resolve,700))
             return g.view.scale
           }
@@ -521,11 +539,13 @@ function test(testExports,testMenu,testSync,testLibrary) {
           if (await wheel(canvas,-40)<=scale || Math.abs(await wheel(canvas,40)-scale)>0.001)
             throw Error('plain wheel did not zoom in and out')
           window.desktopPrecise=true
-          const top=g.container.scrollTop
-          if (await wheel(canvas,-12)!==scale || g.container.scrollTop===top) throw Error('trackpad did not pan')
+          // WebKit does not apply default scrolling for synthetic events.
+          // Verify native handoff, then test actual scrolling via the editor's Alt handler.
+          if (await wheel(canvas,-12)!==scale || !unconsumed) throw Error('trackpad native scroll blocked')
           window.desktopPrecise=false
-          if (await wheel(canvas,12,true)!==scale || await wheel(ui.sidebar.container,-40)!==scale)
-            throw Error('Alt or sidebar wheel zoomed')
+          const top=g.container.scrollTop
+          if (await wheel(canvas,12,true)!==scale || g.container.scrollTop===top) throw Error('Alt did not scroll')
+          if (await wheel(ui.sidebar.container,-40)!==scale) throw Error('sidebar wheel zoomed')
           await invoke('report',{message:'PASS reopened and canvas wheel zoom, trackpad, Alt, sidebar'})
         } else if(g.getChildVertices(g.getDefaultParent()).length===3) {
           ui.showError = async title => {

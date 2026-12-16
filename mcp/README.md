@@ -11,6 +11,33 @@ in-memory page transformations and upstream drawing algorithms. It loads ELK, li
 shape index locally. Remote icon lookup is disabled. The browser-only live
 selection extension is excluded. No system Node.js installation is required.
 
+## Live canvas reads (0.3.0)
+
+The bundled host adds three read-only tools with empty arguments. They query the
+last focused editor in the same installation. `get_active_document` returns
+the title, path if saved, page, dirty flag and editing state. `get_current_page`
+adds live mxGraphModel XML. `get_selection` adds selected IDs, labels, parents
+and connector endpoints. Finish typing a label to commit it to the graph model.
+An unavailable editor returns an error. Disk page tools still read saved files.
+
+## Live edits (0.4.0)
+
+Use the revision returned by a live read on every edit. Insert rectangles with
+`insert_cells` (cells with label, x and y), move, resize, recolor or relabel
+vertices with `update_cells` (cells with id and changed fields), and connect
+vertices with `connect_cells` (source and target IDs). Use the returned revision
+for the next operation. `undo` only reverts the most recent MCP transaction if
+still on top. A new edit, changed target, or time-out requires a fresh read.
+Normal editor autosave applies. Test these operations with the isolated fixture.
+
+The editor accepts seven fixed operations over a user-private Unix socket.
+Each endpoint checks the peer UID and sibling executable path. Any client allowed
+to run the bundled MCP may read and change unsaved diagrams. Only enable it for trusted clients.
+No remote port or arbitrary script parameter is exposed.
+
+After building, run `python3 mcp/native/live_test.py "$app"` from the repository
+root to exercise unsaved changes in an isolated test editor.
+
 ## Configure a client
 
 After installing the built app, use its absolute path as a single command.
@@ -41,6 +68,7 @@ Only configure the service in trusted clients.
 
 Run `npm run build` at the repository root to package the complete app.
 Test the installed bundle with `python3 mcp/native/smoke.py "/Applications/draw.io Tauri.app"`.
+The `--symlink` flag launches the host through a temporary symbolic link.
 The optional `--open` flag opens three temporary examples and checks their
 exported SVG geometry and text. Add `--restart` to stop the test worker and
 verify that the same host starts a new one.

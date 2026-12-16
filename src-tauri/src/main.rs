@@ -1,3 +1,5 @@
+mod live;
+mod live_ipc;
 mod document;
 mod cli;
 use clap::Parser;
@@ -107,6 +109,19 @@ struct Startup {
 
 #[tauri::command]
 fn ready(window: WebviewWindow, store: State<Store>) -> Result<Startup, String> {
+    // A window may already be key when its event listener is attached.
+    if window.is_focused().unwrap_or(false) {
+        window.state::<live::Focus>().record(window.label());
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var("DRAWIO_SMOKE_TEST").as_deref() == Ok("1")
+        && std::env::var_os("DRAWIO_TEST_DIR").is_some()
+        && window.label() == "main"
+        && window.state::<live::Focus>().0.lock().unwrap().is_empty()
+    {
+        eprintln!("TEST simulated initial editor focus");
+        window.state::<live::Focus>().record(window.label());
+    }
     let mut map = store.lock().unwrap();
     let files = editor(&mut map, &window)?;
     files.ready = true;
@@ -243,7 +258,11 @@ fn main() {
         .on_menu_event(menu::dispatch)
         .manage(mac::Launch::from_args(&args))
         .manage(Store::default())
+        .manage(live::Focus::default())
         .setup(move |app| {
+            if let Err(error) = live::start(app.handle().clone()) {
+                eprintln!("Live MCP disabled: {error}");
+            }
             mac::install_wheel_monitor(app.handle().clone());
             for path in args.inputs.into_iter().filter(|p| p.is_file()) {
                 if let Err(e) = open_editor(app.handle(), Some(path), None) {
@@ -310,6 +329,11 @@ fn main() {
         .on_window_event(|window, event| {
             let state = window.state::<Store>();
             match event {
+                tauri::WindowEvent::Focused(true) => {
+                    if state.lock().unwrap().contains_key(window.label()) {
+                        window.state::<live::Focus>().record(window.label());
+                    }
+                }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     if state
                         .lock()
@@ -325,6 +349,8 @@ fn main() {
                 }
                 tauri::WindowEvent::Destroyed => {
                     state.lock().unwrap().remove(window.label());
+                    window.state::<live::Focus>().0.lock().unwrap()
+                        .retain(|label| label != window.label());
                 }
                 _ => {}
             }

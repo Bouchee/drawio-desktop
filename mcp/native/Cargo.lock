@@ -66,8 +66,9 @@ dependencies = [
 
 [[package]]
 name = "drawio-mcp"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
+ "libc",
  "rmcp",
  "serde_json",
  "sha2",

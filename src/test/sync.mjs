@@ -86,7 +86,9 @@ export async function testSync(ui, invoke) {
     check(!error && cell('a')?.value === 'A' && !file().isModified(), 'refresh '+error)
     graph.model.setValue(cell('a'), 'Local')
     await external('Conflict','B')
-    await ui.synchronizeCurrentFile()
+    const syncing = ui.synchronizeCurrentFile()
+    await window.checkLiveBusy('sync')
+    await syncing
     check(merge, 'prompt before conflicting merge')
     await merge()
     check(error?.includes('相同图形') && cell('a').value === 'Local', 'overlap refused '+error)

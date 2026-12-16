@@ -137,8 +137,8 @@ window.installSync = (ui, handle) => {
           '知道了', null, null, '另存为…', () => ui.saveFile(true))
       }
     } finally {
-      if (entry) await entry.release()
-      busy = false
+      try { if (entry) await entry.release() }
+      finally { busy = false }
     }
   }
 
@@ -147,4 +147,5 @@ window.installSync = (ui, handle) => {
   ui.actions.addAction('recentFiles', () => recent().catch(fail))
   ui.actions.addAction('recoverBackup', () => sync(true, false, true))
   setInterval(() => sync(), 1500)
+  return () => busy
 }

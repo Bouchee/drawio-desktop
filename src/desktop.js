@@ -86,6 +86,7 @@
       return
     }
     editorUi = ui
+    let liveReady = false
     report('ready ' + EditorUi.VERSION + ' native=' + EditorUi.nativeFileSupport)
     const syncTitle = () => invoke('set_title',{title: document.title})
     new MutationObserver(syncTitle).observe(document.querySelector('title'), {childList:true, subtree:true})
@@ -146,6 +147,8 @@
         } catch (e) {
           if (error) error(e)
           else ui.handleError({message:String(e?.message || e)})
+        } finally {
+          liveReady = true
         }
         return
       }
@@ -153,6 +156,7 @@
         if (!source?.release) return openFileHandle(data,name,file,temp,source,editable,done,error,cancel)
         // Opening can wait for a discard prompt or an asynchronous importer.
         const finish = callback => (...args) => {
+          liveReady = true
           if (ui.fileLoadedError || ui.getCurrentFile()?.fileHandle !== source) source.release()
           callback?.(...args)
         }
@@ -180,6 +184,7 @@
       const source = handle(entry)
       if (!pdfName(entry.name) && !foreign(entry.name)) {
         return ui.loadFileSystemEntry(source,null,(e,title) => {
+          liveReady = true
           source.release()
           ui.handleError(e,title)
         })
@@ -271,7 +276,8 @@
     window.installExports(ui)
     window.installMenu(ui)
     window.installUrlImport(ui,asUrl)
-    window.installSync(ui,handle)
+    const syncBusy = window.installSync(ui,handle)
+    window.installLive(ui, () => liveReady, () => closing || savePending() || syncBusy())
     window.installLibraries(ui,handle)
     invoke('ready').then(async ({entry, draft, copy}) => {
       if (copy) {
@@ -281,8 +287,10 @@
         file.setModified(true)
         file.addUnsavedStatus()
       }
-      if (entry) window.desktopOpen(entry)
+      if (entry) await window.desktopOpen(entry)
       if (draft) await drafts.restore(draft)
+      // Normal files finish in openFileHandle after the asynchronous FileReader.
+      if (!entry || pdfName(entry.name) || foreign(entry.name)) liveReady = true
       setTimeout(() => {
         const graph = ui.editor.graph
         const cells = graph.getChildVertices(graph.getDefaultParent())

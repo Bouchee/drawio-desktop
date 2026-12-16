@@ -8,6 +8,7 @@ license = "GPL-3.0-only"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 objc2-web-kit = { version="0.3", default-features=false, features= ["std", "WKWebView", "WKPDFConfiguration", "WKWebViewConfiguration", "WKNavigation", "WKNavigationDelegate", "objc2-app-kit", "objc2-core-foundation", "block2"] }
 dispatch2 = "0.3"

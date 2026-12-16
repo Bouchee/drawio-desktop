@@ -1,0 +1,88 @@
+use crate::{
+    live_ipc::{address, check, QUERIES},
+    Result,
+};
+use rmcp::model::{CallToolResult, ContentBlock, Tool};
+use serde_json::{json, Value};
+use std::{
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+};
+
+pub fn tools() -> Result<Vec<Tool>> {
+    let descriptions=[
+        "Read the last focused Tauri document title, local path, current page and unsavedChanges flag.",
+        "Read the current page as live mxGraphModel XML, including unsaved model changes.",
+        "Read selected live cells, including IDs, labels, parent IDs and connector endpoints.",
+    ];
+    let mut tools:Vec<Tool>=QUERIES.iter().zip(descriptions).map(|(name,description)|{
+        Ok(serde_json::from_value(json!({
+            "name":name,
+            "description":format!("{description} Uses the last focused editor in this app. When editing is true, uncommitted typing may be absent. Never reads a disk fallback."),
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
+        }))?)
+    }).collect::<Result<_>>()?;
+    for &name in &QUERIES[3..] {
+        let mut schema = json!({"type":"object","properties":{"revision":{"type":"string"}},"required":["revision"],"additionalProperties":false});
+        let description = match name {
+            "insert_cells" | "update_cells" => {
+                let insert = name == "insert_cells";
+                let mut props = json!({"label":{"type":"string","maxLength":4096},"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number","minimum":1},"height":{"type":"number","minimum":1},"fill":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},"stroke":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"}});
+                let required = if insert {
+                    json!(["x", "y", "label"])
+                } else {
+                    props["id"] = json!({"type":"string"});
+                    json!(["id"])
+                };
+                schema["properties"]["cells"] = json!({"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","properties":props,"required":required,"additionalProperties":false}});
+                schema["required"] = json!(["revision", "cells"]);
+                if insert {
+                    "Insert rectangles on the active layer. Coordinates are diagram units."
+                } else {
+                    "Edit existing vertices by ID. Positions are relative to the parent. Plain text labels only."
+                }
+            }
+            "connect_cells" => {
+                for key in ["source", "target", "label"] {
+                    schema["properties"][key] = json!({"type":"string"});
+                }
+                schema["required"] = json!(["revision", "source", "target"]);
+                "Connect two live vertices by ID with an orthogonal arrow."
+            }
+            _ => "Undo only the latest MCP edit on the same canvas, if still on top.",
+        };
+        tools.push(serde_json::from_value(json!({
+            "name":name,"description":format!("{description} Modifies the live Tauri canvas. Normal autosave applies. Supply revision from a fresh live read or previous edit. On conflict or timeout read again before deciding."),
+            "inputSchema":schema,"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}
+        }))?);
+    }
+    Ok(tools)
+}
+
+pub fn query(index: usize, args: Value) -> Result<CallToolResult> {
+    let mut stream = UnixStream::connect(address()?)
+        .map_err(|e| format!("Open a diagram in this draw.io Tauri installation first ({e})"))?;
+    check(&stream, "drawio-tauri")?;
+    let bytes = serde_json::to_vec(&args)?;
+    if bytes.len() > crate::live_ipc::MAX_ARGS {
+        return Err("Live arguments exceed 256 KiB".into());
+    }
+    stream.write_all(&[index as u8])?;
+    stream.write_all(&bytes)?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut reply = String::new();
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    stream.take(LIMIT + 1).read_to_string(&mut reply)?;
+    if reply.len() as u64 > LIMIT {
+        return Err("Editor snapshot exceeds 32 MiB".into());
+    }
+    if reply.is_empty() {
+        return Err("Editor closed the connection without a reply. Check the app installation and retry a read.".into());
+    }
+    let payload: Value = serde_json::from_str(&reply)?;
+    if let Some(error) = payload["error"].as_str() {
+        return Err(error.to_owned().into());
+    }
+    Ok(CallToolResult::success(vec![ContentBlock::text(reply)]))
+}

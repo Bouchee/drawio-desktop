@@ -85,8 +85,8 @@ To package an existing release build again, run `npm run postbuild`.
 
 ```sh
 cd release
-shasum -a 256 -c drawio-tauri-32.8.8-mcp-preview.2-macos-arm64.dmg.sha256
-open drawio-tauri-32.8.8-mcp-preview.2-macos-arm64.dmg
+shasum -a 256 -c drawio-tauri-32.8.8-mcp-preview.4-macos-arm64.dmg.sha256
+open drawio-tauri-32.8.8-mcp-preview.4-macos-arm64.dmg
 cd ..
 ```
 

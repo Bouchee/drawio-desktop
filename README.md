@@ -18,7 +18,7 @@ git clone --recurse-submodules --shallow-submodules https://github.com/Bouchee/d
 cd drawio-tauri
 npm ci
 npm run build
-open release/drawio-tauri-32.8.8-mcp-preview.2-macos-arm64.dmg
+open release/drawio-tauri-32.8.8-mcp-preview.4-macos-arm64.dmg
 ```
 
 Drag **draw.io Tauri** to **Applications**. The disk image and its SHA-256 checksum are in `release/`.

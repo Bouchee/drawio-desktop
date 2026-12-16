@@ -4,6 +4,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, env, io::Write, path::PathBuf, process::Stdio};
 #[path = "../../../src-tauri/src/document.rs"]
 mod document;
+mod live;
+#[path = "../../../src-tauri/src/live_ipc.rs"]
+mod live_ipc;
 mod worker;
 use tokio::{process::Command, sync::Mutex};
 use worker::Worker;
@@ -24,6 +27,23 @@ struct Session {
 
 impl Host {
     async fn run(&self, request: CallToolRequestParams) -> Result<CallToolResult> {
+        if let Some(index) = live_ipc::QUERIES
+            .iter()
+            .position(|name| *name == request.name)
+        {
+            if index < 3
+                && request
+                    .arguments
+                    .as_ref()
+                    .is_some_and(|args| !args.is_empty())
+            {
+                return Err("Live reads take no arguments".into());
+            }
+            return tokio::task::spawn_blocking(move || {
+                live::query(index, Value::Object(request.arguments.unwrap_or_default()))
+            })
+            .await?;
+        }
         let mut session = self.jobs.lock().await;
         let name = request.name.to_string();
         let mermaid = name == "open_drawio_mermaid";
@@ -57,8 +77,11 @@ impl Host {
             } else {
                 let bytes = document::snapshot(&path)?.1.ok_or("Missing diagram")?;
                 let hash: [u8; 32] = Sha256::digest(&bytes).into();
-                if name == "set_page" && session.seen.get(&path).is_some_and(|old| old != &hash) {
-                    return Err("File changed since last read. Read the page again.".into());
+                if name == "set_page" && session.seen.get(&path) != Some(&hash) {
+                    return Err(
+                        "File not read or changed since last read. Call get_page before set_page."
+                            .into(),
+                    );
                 }
                 job["document"] = Value::String(std::str::from_utf8(&bytes)?.to_owned());
                 Some(bytes)
@@ -187,11 +210,13 @@ impl ServerHandler for Host {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let bin = env::current_exe()?
+        .canonicalize()?
         .parent()
         .ok_or("missing executable directory")?
         .to_owned();
     let mut worker = Worker::start(&bin)?;
-    let tools = serde_json::from_value(worker.call(Value::Null).await?)?;
+    let mut tools: Vec<Tool> = serde_json::from_value(worker.call(Value::Null).await?)?;
+    tools.extend(live::tools()?);
     let host = Host {
         bin,
         tools,
