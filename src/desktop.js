@@ -112,27 +112,79 @@
         ui.scheduleDrafts()
       }
     })
+    async function selectDestination(file) {
+      const name = file.getTitle() || ui.defaultFilename
+      const opts = ui.createFileSystemOptions(/\.\w+$/.test(name) ? name : name + '.drawio')
+      let fileHandle
+      try {
+        fileHandle = await window.showSaveFilePicker(opts)
+        if (!fileHandle) return
+        const desc = await fileHandle.getFile()
+        if (ui.getCurrentFile() === file && !file.savingFile && !ui.editor.graph.isEditing())
+          return {fileHandle,desc}
+      } catch (e) {
+        if (e?.name !== 'AbortError') ui.handleError(e)
+      }
+      await fileHandle?.release?.()
+    }
+    function bindDestination(file,{fileHandle,desc}) {
+      const previous = file.fileHandle
+      Object.assign(file,{fileHandle,desc,title:desc.name,mode:App.MODE_DEVICE,invalidFileHandle:null,editable:null})
+      ui.setMode(App.MODE_DEVICE)
+      if (previous !== fileHandle) previous?.release?.()
+    }
+    // App.saveFile only signals success. Closing also needs cancellation and write failure.
+    async function saveBeforeClose(file) {
+      let destination
+      if (!file.fileHandle || file.invalidFileHandle) {
+        destination = await selectDestination(file)
+        if (!destination) return false
+      }
+      try {
+        const saved = await new Promise((resolve,reject) => {
+          if (file !== ui.getCurrentFile() || file.savingFile || ui.editor.graph.isEditing() ||
+              !ui.spinner.spin(document.body,mxResources.get('saving'),reject,3 * ui.timeout)) {
+            resolve(false)
+            return
+          }
+          if (destination) bindDestination(file,destination)
+          ui.clearStatus()
+          file.save(true,() => resolve(true),reject)
+        })
+        if (!saved) return false
+        file.handleFileSuccess(true)
+      } catch (err) {
+        Editor.addRetryToError(err,() => {
+          if (ui.getCurrentFile() === file) ui.saveFile(false)
+        })
+        file.handleFileError(err,err?.name !== 'AbortError')
+        return false
+      } finally {
+        if (destination && file.fileHandle !== destination.fileHandle) await destination.fileHandle.release?.()
+      }
+      return file === ui.getCurrentFile() && !file.isModified()
+    }
+    async function clearSavedDraft() {
+      try { await drafts.clear(); return true }
+      catch (e) {
+        ui.showError('图纸已保存，无法清除恢复草稿',String(e),'知道了')
+        return false
+      }
+    }
     const saveFile = ui.saveFile.bind(ui)
     ui.saveFile = (forceDialog, success) => {
       const file = ui.getCurrentFile()
       const done = async () => {
-        if (file === ui.getCurrentFile() && !file.isModified()) {
-          try { await drafts.clear() }
-          catch (e) {
-            ui.showError('图纸已保存，无法清除恢复草稿',String(e),'知道了')
-            return
-          }
-        }
+        if (file === ui.getCurrentFile() && !file.isModified() && !await clearSavedDraft()) return
         success?.()
       }
       if (!(file instanceof LocalFile) || file.fileHandle) return saveFile(forceDialog, done)
-      const name = file.getTitle() || ui.defaultFilename
-      ui.showSaveFilePicker((fileHandle, desc) => {
-        if (ui.getCurrentFile() !== file) return fileHandle.release?.()
-        Object.assign(file, {fileHandle, desc, title: desc.name, mode: App.MODE_DEVICE})
-        ui.setMode(App.MODE_DEVICE)
-        saveFile(false, done)
-      }, null, ui.createFileSystemOptions(/\.\w+$/.test(name) ? name : name + ".drawio"))
+      return selectDestination(file).then(selected => {
+        if (!selected) return
+        if (ui.getCurrentFile() !== file || file.savingFile) return selected.fileHandle.release?.()
+        bindDestination(file,selected)
+        saveFile(false,done)
+      })
     }
     ui.saveLocalFile = async (data, filename, mime, encoded) => {
       let file
@@ -272,10 +324,9 @@
           }
           if (file !== ui.getCurrentFile()) return
           if (choice === 'save') {
-            ui.saveFile(false, () => {
-              if (!file.isModified()) finish().catch(e => ui.handleError({message:String(e)}))
-            })
-            return
+            if (!await saveBeforeClose(file)) return
+            if (!await clearSavedDraft()) return
+            return await finish()
           }
           if (choice !== 'discard') return
         }

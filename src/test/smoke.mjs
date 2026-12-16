@@ -17,6 +17,7 @@ try {
   writeFileSync(bridge,readFileSync(bridge,'utf8').replace('const invoke = window.__TAURI__.core.invoke',
     `const invoke = (cmd,data) => {
       if (cmd === 'close_choice') return window.testChoice
+      if (cmd === 'snapshot' && data.data === null && window.failClear) return Promise.reject(Error('clear failed'))
       const pending = window.__TAURI__.core.invoke(cmd,data)
       if (cmd === 'snapshot' && data.data === null) window.testDuringClear?.()
       return pending
@@ -80,6 +81,10 @@ try {
     for(const attr of ['pdfCrop="true"','pdfPercent="175"','pdfBorder="17"','saved in place']) assert(attributes.includes(attr),attr)
     assert.match(checkRun([pdf],/PASS PDF reopened/),/PASS PDF autosave/)
     checkRun([pdf],/PASS automatic change reopened/)
+    const saveClose=dir+'/save-close.drawio'
+    writeFileSync(saveClose,readFileSync(file))
+    checkRun([saveClose],/PASS close save lifecycle/)
+    assert.match(readFileSync(saveClose,'utf8'),/final edit/)
     const duringClose=dir+'/during-close.drawio'
     writeFileSync(duringClose,readFileSync(file))
     checkRun([duringClose],/PASS edit during close/)
@@ -177,12 +182,14 @@ function test(testExports,testMenu,testSync,testLibrary) {
         graph.insertVertex(parent,null,'copy fixture',20,20,100,40)
         await ui.actions.get('makeCopy').funct()
         if (ui.getCurrentFile() !== f || !f.isModified()) throw Error('copy changed source')
-        return invoke('close_editor')
+        window.testChoice='discard'
+        return window.desktopClose()
       }
       if (!f?.fileHandle && f?.getTitle()?.includes('copy-source') && f.isModified() &&
           graph.getChildVertices(parent).some(cell=>cell.value==='copy fixture')) {
         await invoke('report',{message:'PASS independent copy'})
-        return invoke('close_editor')
+        window.testChoice='discard'
+        return window.desktopClose()
       }
       if (f?.fileHandle?.name === 'config-preferences.drawio') {
         ui.alert = () => {}
@@ -329,6 +336,30 @@ function test(testExports,testMenu,testSync,testLibrary) {
         await invoke('close_editor')
         return
       }
+      if (f?.fileHandle?.name === 'save-close.drawio') {
+        ui.editor.autosave=false
+        window.testChoice='save'
+        const handle=f.fileHandle, write=handle.createWritable, fail=f.handleFileError, show=ui.showError
+        let failures=0, clears=0
+        graph.insertVertex(parent,null,'first edit',0,0,100,40)
+        handle.createWritable=async()=>{throw Error('write failed')}
+        f.handleFileError=()=>{ui.spinner.stop(); failures++}
+        await window.desktopClose(true)
+        handle.createWritable=write
+        f.handleFileError=fail
+        if(failures!==1 || !f.isModified() || ui.getCurrentFile()!==f) throw Error('write failure lost file')
+        window.failClear=true
+        ui.showError=()=>{clears++}
+        await window.desktopClose(true)
+        window.failClear=false
+        ui.showError=show
+        if(clears!==1 || f.isModified() || ui.getCurrentFile()!==f) throw Error('clear failure closed file')
+        graph.insertVertex(parent,null,'final edit',0,60,100,40)
+        await window.desktopClose(true)
+        if(ui.getCurrentFile()===f || ui.getCurrentFile().fileHandle) throw Error('close returned early')
+        await invoke('report',{message:'PASS close save lifecycle'})
+        return invoke('close_editor')
+      }
       if (f?.fileHandle?.name === 'during-close.drawio') {
         ui.editor.autosave=false
         window.testChoice='discard'
@@ -406,16 +437,28 @@ function test(testExports,testMenu,testSync,testLibrary) {
         return
       }
       if(f && !f.fileHandle) {
-        let called = false
-        window.showSaveFilePicker = async () => {
-          called = true
-          throw new DOMException('Cancelled','AbortError')
-        }
-        ui.editor.graph.insertVertex(ui.editor.graph.getDefaultParent(),null,'unsaved',0,0,100,50)
+        let calls=0, cancel, ended=false
+        window.showSaveFilePicker = () => new Promise((resolve,reject) => {
+          calls++
+          cancel=()=>reject(new DOMException('Cancelled','AbortError'))
+        })
+        graph.insertVertex(parent,null,'unsaved',0,0,100,50)
         window.testChoice='save'
+        const closing=window.desktopClose().then(()=>{ ended=true })
+        for(let i=0;i<100&&!cancel;i++) await new Promise(resolve=>setTimeout(resolve,20))
         await window.desktopClose()
-        await new Promise(resolve => setTimeout(resolve,200))
-        if(called && f.isModified() && !f.fileHandle) await invoke('report',{message:'PASS blank'})
+        if(ended || calls!==1) throw Error('duplicate close during picker')
+        cancel()
+        await closing
+        if(!ended || !f.isModified() || f.fileHandle) throw Error('cancel lost changes')
+        const spin=ui.spinner.spin
+        let released=false
+        window.showSaveFilePicker=async()=>({getFile:async()=>({name:'busy.drawio'}),release:()=>{released=true}})
+        ui.spinner.spin=()=>false
+        await window.desktopClose()
+        ui.spinner.spin=spin
+        if(!released || f.fileHandle || !f.isModified()) throw Error('busy picker rebound file')
+        await invoke('report',{message:'PASS blank and pending picker'})
         window.testChoice='discard'
         await window.desktopClose()
         return
