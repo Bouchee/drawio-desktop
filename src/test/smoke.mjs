@@ -15,7 +15,12 @@ try {
   const web = resolve('src-tauri/target/smoke-web')
   const bridge = web+'/desktop.js'
   writeFileSync(bridge,readFileSync(bridge,'utf8').replace('const invoke = window.__TAURI__.core.invoke',
-    "const invoke = (cmd,data) => cmd === 'close_choice' ? window.testChoice : window.__TAURI__.core.invoke(cmd,data)"))
+    `const invoke = (cmd,data) => {
+      if (cmd === 'close_choice') return window.testChoice
+      const pending = window.__TAURI__.core.invoke(cmd,data)
+      if (cmd === 'snapshot' && data.data === null) window.testDuringClear?.()
+      return pending
+    }`))
   appendFileSync(web+'/desktop.js', '\n;('+test.toString()+')('+testExports.toString()+','+testMenu.toString()+','+testSync.toString()+','+testLibrary.toString()+')')
   const env = {...process.env, TAURI_CONFIG:JSON.stringify({build:{frontendDist:web}})}
   const build = spawnSync('cargo',['build','--profile','smoke','--manifest-path','src-tauri/Cargo.toml'],{env,stdio:'inherit'})
@@ -75,6 +80,10 @@ try {
     for(const attr of ['pdfCrop="true"','pdfPercent="175"','pdfBorder="17"','saved in place']) assert(attributes.includes(attr),attr)
     assert.match(checkRun([pdf],/PASS PDF reopened/),/PASS PDF autosave/)
     checkRun([pdf],/PASS automatic change reopened/)
+    const duringClose=dir+'/during-close.drawio'
+    writeFileSync(duringClose,readFileSync(file))
+    checkRun([duringClose],/PASS edit during close/)
+    assert.deepEqual(readFileSync(duringClose),readFileSync(file))
     const discard=dir+'/放弃.drawio'
     const original=readFileSync(file)
     writeFileSync(discard,original)
@@ -319,6 +328,20 @@ function test(testExports,testMenu,testSync,testLibrary) {
         }
         await invoke('close_editor')
         return
+      }
+      if (f?.fileHandle?.name === 'during-close.drawio') {
+        ui.editor.autosave=false
+        window.testChoice='discard'
+        for (const keepWindow of [true,false]) {
+          const count=graph.getChildVertices(parent).length
+          window.testDuringClear=()=>graph.insertVertex(parent,null,'late edit',40,40,140,70)
+          await window.desktopClose(keepWindow)
+          delete window.testDuringClear
+          if (ui.getCurrentFile() !== f || !f.isModified() || graph.getChildVertices(parent).length !== count+1)
+            throw Error('edit lost during close')
+        }
+        await invoke('report',{message:'PASS edit during close'})
+        return window.desktopClose()
       }
       if(f?.fileHandle?.name==='放弃.drawio'){
         ui.editor.autosave=true

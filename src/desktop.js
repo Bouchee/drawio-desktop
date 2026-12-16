@@ -240,8 +240,15 @@
         ui.editor.graph.stopEditing(false)
         const file = ui.getCurrentFile()
         if (file?.savingFile) return
+        // DrawioFile replaces lastChanged on every edit, even when already dirty.
+        const revision = file?.lastChanged
         const finish = async (discard = false) => {
           if (file !== ui.getCurrentFile()) return
+          if (file?.savingFile || ui.editor.graph.isEditing() ||
+              file?.lastChanged !== revision || (!discard && file?.isModified())) {
+            if (EditorUi.draftSaveDelay > 0) await drafts.tick()
+            return
+          }
           if (!keepWindow) return invoke('close_editor')
           const blank = new LocalFile(ui,ui.emptyDiagramXml,null,true)
           // DrawioFile.close autosaves a modified file when fileLoaded replaces it.
