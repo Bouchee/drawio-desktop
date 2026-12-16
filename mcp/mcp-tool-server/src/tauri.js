@@ -3,10 +3,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createDiagramFile } from "./pages.js";
+import { toDrawioFile } from "./pages.js";
 import { convertSource } from "../../shared/convert/index.js";
 
-export async function saveDiagram(folder, type, content, notes)
+export async function prepareDiagram(type, content, notes)
 {
   if (type === "csv")
   {
@@ -21,18 +21,20 @@ export async function saveDiagram(folder, type, content, notes)
     notes.push(...(result.warnings || []));
   }
 
+  return type === "mermaid" ? content : toDrawioFile(content);
+}
+
+export async function saveDiagram(folder, type, content, notes)
+{
+  content = await prepareDiagram(type, content, notes);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const mermaid = type === "mermaid";
   const path = join(folder, randomUUID() + (mermaid ? ".mmd" : ".drawio"));
 
+  writeFileSync(path, content, { flag: "wx", mode: 0o600 });
   if (mermaid)
   {
-    writeFileSync(path, content, { flag: "wx", mode: 0o600 });
     notes.push("Save the imported diagram as a .drawio file before editing its pages via MCP.");
-  }
-  else
-  {
-    createDiagramFile(path, content);
   }
 
   return path;

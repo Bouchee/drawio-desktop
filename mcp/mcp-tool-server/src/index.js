@@ -1,8 +1,5 @@
 #!/usr/bin/env node
 
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import pako from "pako";
 import { routeXml } from "./libavoid-pass.js";
 import { layoutXml } from "./elk-pass.js";
@@ -1024,20 +1021,6 @@ if (LIVE_EDITOR != null)
   });
 }
 
-// Create the MCP server
-const server = new Server(
-  {
-    name: "drawio-mcp",
-    version: packageInfo.version,
-  },
-  {
-    capabilities:
-    {
-      tools: {},
-    },
-  }
-);
-
 const tauri = process.env.DRAWIO_TARGET === "tauri";
 
 if (tauri)
@@ -1049,17 +1032,10 @@ if (tauri)
   }
 }
 
-// Handle tool listing
-server.setRequestHandler(ListToolsRequestSchema, async () =>
-{
-  return { tools };
-});
+export { tools };
 
-// Handle tool execution
-server.setRequestHandler(CallToolRequestSchema, async (request) =>
+export async function executeTool({ name, arguments: args }, native = false)
 {
-  const { name, arguments: args } = request.params;
-
   try
   {
     if (name === "get_editor_selection" && LIVE_EDITOR != null)
@@ -1349,6 +1325,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
 
     if (tauri)
     {
+      if (native)
+      {
+        const { prepareDiagram } = await import("./tauri.js");
+        return { diagram: await prepareDiagram(type, content, notes), notes };
+      }
+
       const { openTauri } = await import("./tauri.js");
       const path = await openTauri(type, content, notes);
 
@@ -1390,7 +1372,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
       isError: true,
     };
   }
-});
+}
 
 // get_editor_selection's result: the JSON, after one sentence for the cases a
 // model might otherwise misread (unavailable, nothing selected).
@@ -1420,6 +1402,26 @@ function formatEditorSelection(result)
 // Start the server
 async function main()
 {
+  const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
+  const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
+  const { ListToolsRequestSchema, CallToolRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+  // Create the MCP server
+  const server = new Server(
+    {
+      name: "drawio-mcp",
+      version: packageInfo.version,
+    },
+    {
+      capabilities:
+      {
+        tools: {},
+      },
+    }
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+  server.setRequestHandler(CallToolRequestSchema, request => executeTool(request.params));
+
   if (LIVE_EDITOR != null)
   {
     LIVE_EDITOR.start();
@@ -1434,8 +1436,11 @@ async function main()
   console.error("Draw.io MCP server running on stdio");
 }
 
-main().catch((error) =>
+if (process.env.DRAWIO_NATIVE_WORKER !== "1")
 {
-  console.error("Fatal error:", error);
-  process.exit(1);
-});
+  main().catch((error) =>
+  {
+    console.error("Fatal error:", error);
+    process.exit(1);
+  });
+}

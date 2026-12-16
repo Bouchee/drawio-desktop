@@ -54,3 +54,13 @@ exe="/Applications/draw.io Tauri.app/Contents/MacOS/drawio-tauri"
 - `--html-fit` 适应容器宽度。
 
 打开导出的网页时，浏览器从 viewer.diagrams.net 加载查看器。
+
+## 本地 MCP 服务
+
+安装带 MCP 的应用后，客户端选择 stdio，命令填写应用内的 `Contents/MacOS/drawio-mcp` 完整路径，参数留空。应用自带 JavaScript 运行时，无需另装 Node.js。已有 Magpie 服务可按实际安装路径执行以下命令。
+
+```sh
+magpie library mcp here drawio "/Applications/draw.io Tauri.app/Contents/MacOS/drawio-mcp"
+```
+
+服务提供 XML、CSV、Mermaid 打开，图纸创建，页面列出、读取、替换，图形搜索和参考资料查询。打开工具生成的文件保存在 `~/Drawio MCP`。Mermaid 导入后请另存为 .drawio 再使用页面工具。服务可读写本机图纸，请只授权给可信客户端。

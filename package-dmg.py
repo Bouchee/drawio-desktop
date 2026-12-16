@@ -6,6 +6,7 @@
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,8 +17,11 @@ name = config["productName"]
 app = Path("src-tauri/target/aarch64-apple-darwin/release/bundle/macos") / f"{name}.app"
 release = Path("release")
 release.mkdir(exist_ok=True)
-filename = f"drawio-tauri-{config['version']}-macos-arm64.dmg"
+filename = f"drawio-tauri-{config['version']}-mcp-macos-arm64.dmg"
+subprocess.run([sys.executable, "mcp/native/bundle.py", app], check=True)
 subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
+
+subprocess.run([sys.executable, "mcp/native/smoke.py", app], check=True)
 
 # Write the Finder metadata directly so the layout does not depend on Apple Events.
 with TemporaryDirectory(dir=release) as tmp:

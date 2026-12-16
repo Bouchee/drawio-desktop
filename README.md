@@ -18,7 +18,7 @@ git clone --recurse-submodules --shallow-submodules https://github.com/Bouchee/d
 cd drawio-tauri
 npm ci
 npm run build
-open release/drawio-tauri-32.8.8-macos-arm64.dmg
+open release/drawio-tauri-32.8.8-mcp-macos-arm64.dmg
 ```
 
 Drag **draw.io Tauri** to **Applications**. The disk image and its SHA-256 checksum are in `release/`.
@@ -60,4 +60,6 @@ and third-party assets retain their respective licenses.
 
 ## Local MCP server
 
-[Set up the optional draw.io Tauri MCP server](mcp/README.md).
+The DMG includes a Rust stdio MCP server and a private JavaScript runtime.
+Use `/Applications/draw.io Tauri.app/Contents/MacOS/drawio-mcp` as the command,
+with no arguments. [Setup, tools and development](mcp/README.md).
