@@ -1,7 +1,7 @@
 use rmcp::{model::*, service::RequestContext, ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::{collections::HashMap, env, io::Write, path::PathBuf, process::Stdio};
+mod pages;
+use std::{env, io::Write, path::PathBuf, process::Stdio};
 #[path = "../../../src-tauri/src/document.rs"]
 mod document;
 mod live;
@@ -22,7 +22,7 @@ struct Host {
 
 struct Session {
     worker: Option<Worker>,
-    seen: HashMap<PathBuf, [u8; 32]>,
+    seen: pages::Reads,
 }
 
 impl Host {
@@ -76,12 +76,11 @@ impl Host {
                 None
             } else {
                 let bytes = document::snapshot(&path)?.1.ok_or("Missing diagram")?;
-                let hash: [u8; 32] = Sha256::digest(&bytes).into();
-                if name == "set_page" && session.seen.get(&path) != Some(&hash) {
-                    return Err(
-                        "File not read or changed since last read. Call get_page before set_page."
-                            .into(),
-                    );
+                if name == "set_page" {
+                    let xml = job["arguments"]["content"]
+                        .as_str()
+                        .ok_or("Missing page XML")?;
+                    pages::validate(xml.trim(), "mxGraphModel")?;
                 }
                 job["document"] = Value::String(std::str::from_utf8(&bytes)?.to_owned());
                 Some(bytes)
@@ -105,15 +104,31 @@ impl Host {
             return Ok(serde_json::from_value(result)?);
         }
         if let Some((path, baseline)) = file {
+            let mut changed_page = None;
+            if name == "get_page" || name == "set_page" {
+                let index = result["page"].as_u64().ok_or("Missing page index")? as usize;
+                let offset = result["offset"].as_u64().ok_or("Missing page offset")? as usize;
+                let bytes = baseline.as_deref().ok_or("Missing diagram snapshot")?;
+                if name == "get_page" {
+                    let reply = serde_json::from_value(result["reply"].clone())?;
+                    session.seen.record(path, bytes, index, offset)?;
+                    return Ok(reply);
+                }
+                session.seen.check(&path, bytes, index, offset)?;
+                changed_page = Some(index);
+            }
             if create || name == "set_page" {
-                let bytes = result["write"]
+                let xml = result["write"]
                     .as_str()
-                    .ok_or("Missing transformed diagram")?
-                    .as_bytes();
-                document::commit(&path, baseline.as_deref(), bytes, true)?;
-                session
-                    .seen
-                    .insert(path.clone(), Sha256::digest(bytes).into());
+                    .ok_or("Missing transformed diagram")?;
+                if let Some(expanded) = result["expanded"].as_str() {
+                    roxmltree::Document::parse(xml).map_err(|e| format!("Invalid XML: {e}"))?;
+                    pages::validate(expanded, "mxfile")?;
+                } else {
+                    pages::validate(xml, "mxfile")?;
+                }
+                document::commit(&path, baseline.as_deref(), xml.as_bytes(), true)?;
+                session.seen.committed(&path, changed_page);
                 let mut text = if create {
                     format!("Created {}", path.display())
                 } else {
@@ -122,14 +137,14 @@ impl Host {
                 append_notes(&mut text, &result);
                 return Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
             }
-            if let Some(bytes) = baseline {
-                session.seen.insert(path, Sha256::digest(bytes).into());
-            }
             return Ok(serde_json::from_value(result)?);
         }
         let Some(data) = result["diagram"].as_str() else {
             return Ok(serde_json::from_value(result)?);
         };
+        if !mermaid {
+            pages::validate(data, "mxfile")?;
+        }
         let folder = env::home_dir()
             .ok_or("missing home directory")?
             .join("Drawio MCP");
@@ -222,7 +237,7 @@ async fn main() -> Result<()> {
         tools,
         jobs: Mutex::new(Session {
             worker: Some(worker),
-            seen: HashMap::new(),
+            seen: pages::Reads::default(),
         }),
     };
     host.serve(rmcp::transport::stdio())

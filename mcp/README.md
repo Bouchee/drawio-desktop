@@ -64,6 +64,17 @@ The open tools save XML and CSV diagrams or Mermaid sources under
 The create and page tools can write local files with your account permissions.
 Only configure the service in trusted clients.
 
+## Safe page edits
+
+Before each `set_page`, read that page with `get_page` in the same connection.
+A list or a read of a different page does not refresh the target. If the target
+or file metadata changes, read it again and reconcile edits. The host checks
+the current disk snapshot again at commit. Page writes check both the XML
+envelope and expanded page XML before replacing a file or its backup.
+
+Run `python3 mcp/native/page_test.py "$app"` to test two independent clients.
+The DMG build also runs these tests.
+
 ## Development
 
 Run `npm run build` at the repository root to package the complete app.

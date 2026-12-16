@@ -147,7 +147,7 @@ export function pageFromText(text, pageRef)
   const page = findPage(diagrams, pageRef);
   const xml = decompressDiagram(page.body);
 
-  return { xml, index: page.index, id: page.attrs.id || null, name: page.attrs.name || null };
+  return { xml, offset: Buffer.byteLength(text.slice(0, page.start)), index: page.index, id: page.attrs.id || null, name: page.attrs.name || null };
 }
 
 export function replacePage(text, pageRef, newXml)
@@ -191,7 +191,7 @@ export function replacePage(text, pageRef, newXml)
   const result = text.slice(0, page.start) + replacement + text.slice(page.end);
   if (assertWellFormed(result) !== "mxfile") throw new Error("Expected an mxfile");
 
-  return { updated: result, index: page.index, id: page.attrs.id || null, name: page.attrs.name || null, compressed };
+  return { updated: result, offset: Buffer.byteLength(text.slice(0, page.start)), index: page.index, id: page.attrs.id || null, name: page.attrs.name || null, compressed };
 }
 
 // A page id in the form draw.io gives new pages: 20 characters.

@@ -357,7 +357,7 @@ export const tools =
       "Replaces the content of one page (diagram) in a local .drawio file with new " +
       "mxGraphModel XML, leaving every other page in the file untouched. Compression of the " +
       "replaced page matches whatever that page's original compression state was. " +
-      "Use list_pages/get_page first to find the target page.",
+      "Read the target with get_page in this session before writing. list_pages alone is insufficient.",
     inputSchema:
     {
       type: "object",

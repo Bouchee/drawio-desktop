@@ -23,6 +23,8 @@ subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
 
 subprocess.run([sys.executable, "mcp/native/smoke.py", app, "--symlink"], check=True)
 
+subprocess.run([sys.executable, "mcp/native/page_test.py", app], check=True)
+
 # Write the Finder metadata directly so the layout does not depend on Apple Events.
 with TemporaryDirectory(dir=release) as tmp:
     image = Path(tmp).resolve() / filename

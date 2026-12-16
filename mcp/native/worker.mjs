@@ -24,13 +24,18 @@ async function run({ name, arguments: args = {}, document })
       return { write: toDrawioFile(xml), notes };
     }
     case "get_page":
-      return message(pageFromText(document, args.page).xml);
+    {
+      const page = pageFromText(document, args.page);
+      return { reply: message(page.xml), page: page.index, offset: page.offset };
+    }
     case "list_pages":
       return message(JSON.stringify(listPageMeta(document), null, 2));
     case "set_page":
     {
       const page = replacePage(document, args.page, args.content);
-      return { write: page.updated, page: page.index };
+      const expanded = expandPages(page.updated);
+      return { write: page.updated, page: page.index, offset: page.offset,
+        expanded: expanded === page.updated ? undefined : expanded };
     }
     case "search_shapes":
     {
