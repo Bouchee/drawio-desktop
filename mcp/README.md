@@ -23,3 +23,14 @@ magpie library mcp here drawio /usr/bin/env DRAWIO_TARGET=tauri "$(command -v no
 ```
 
 Use `magpie library mcp here drawio off` to restore the synced command.
+
+## Update from upstream
+
+From a clean full clone run `./mcp/update.sh` at the repository root.
+The command fetches jgraph/drawio-mcp main and merges only the server,
+shared code, license and tool documentation with Git subtree. It creates
+local commits when files change. Resolve conflicts and run `git merge --continue`
+or cancel with `git merge --abort`. Keep the merge history when pushing.
+Review changes and repeat the install, copy and test steps above before restarting
+the server. A direct subtree pull of the full upstream would import unrelated apps.
+The editor in drawio/ remains a separate submodule.
