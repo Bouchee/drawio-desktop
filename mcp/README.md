@@ -1,8 +1,8 @@
 # draw.io Tauri MCP
 
-This directory contains the stdio tool server and shared modules from
-[jgraph/drawio-mcp](https://github.com/jgraph/drawio-mcp/tree/8b465de)
-with the macOS adapter from Bouchee/drawio-mcp ee325e5. See LICENSE.
+The Rust executable is the only MCP entry point. The private JavaScript
+worker uses drawing algorithms from [jgraph/drawio-mcp](https://github.com/jgraph/drawio-mcp)
+under the included Apache license. It uses Node built-ins for page compression.
 The packaged server runs over stdio. The Rust host uses rmcp to negotiate the
 protocol, expose tools, serialize requests and open generated files with its
 containing app. The Rust host shares snapshot, locking, backup and atomic commit code
@@ -72,25 +72,22 @@ The `--symlink` flag launches the host through a temporary symbolic link.
 The optional `--open` flag opens three temporary examples and checks their
 exported SVG geometry and text. Add `--restart` to stop the test worker and
 verify that the same host starts a new one.
-Use the following commands to test or start the legacy JavaScript server.
-
-```sh
-cd mcp/mcp-tool-server
-npm ci --ignore-scripts
-npm run copy-shared
-npm test
-DRAWIO_TARGET=tauri node src/index.js
-```
+Run the drawing tests with `npm --prefix mcp test` or
+`node --test mcp/mcp-tool-server/test/*.test.js`. The worker uses the shared
+source directory directly. It needs no npm install or npm publishing credentials.
 
 Use `magpie library mcp here drawio off` to restore the synced command.
 
 ## Update from upstream
 
 From a clean full clone run `./mcp/update.sh` at the repository root.
-The command fetches jgraph/drawio-mcp main and merges only the server,
-shared code, license and tool documentation with Git subtree. It creates
+The command fetches jgraph/drawio-mcp main and merges the shared algorithms, vendor files, license and
+retained JavaScript sources and tests with Git subtree. It creates
 local commits when files change. Resolve conflicts and run `git merge --continue`
 or cancel with `git merge --abort`. Keep the merge history when pushing.
-Review changes, retest and rebuild the app. The pinned shape index in
+Review changes to the local adapter and rerun the tests before rebuilding.
+New upstream worker files outside shared/ and vendor/ require explicit review.
+The standalone JS MCP server, its package manifests and the browser editor
+are excluded. The pinned shape index in
 `native/bundle.py` is updated separately. A direct subtree pull of the full upstream would import unrelated apps.
 The editor in drawio/ remains a separate submodule.

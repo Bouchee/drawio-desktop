@@ -1,103 +1,21 @@
-#!/usr/bin/env node
-
-import pako from "pako";
+// Tauri drawing operations and tool schemas, derived from jgraph/drawio-mcp.
+// Rust owns the MCP transport, document paths and application launch.
+import { readFileSync } from "node:fs";
 import { routeXml } from "./libavoid-pass.js";
 import { layoutXml } from "./elk-pass.js";
-import { assertPagePath, assertCanCreate, createDiagramFile, expandPages, listPageMeta, readPageXml, writePageXml } from "./pages.js";
 import { SHAPE_INDEX } from "./cdn-cache.js";
 import { loadShapeIndex } from "./shape-index.js";
-import { createLiveEditor, embedUrlFor, isLiveEditorEnabled, parseLiveEditorPort, DEFAULT_EMBED_URL } from "./live-editor.js";
-import { spawn } from "child_process";
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from "fs";
-import { join, dirname } from "path";
-import { fileURLToPath } from "url";
-import { tmpdir } from "os";
+import { toDrawioFile } from "./pages.js";
+import { buildTagMap, searchShapes } from "../../shared/shape-search.js";
+import { repairDiagramXml, leakedArguments } from "../../shared/repair-xml.js";
+import { normalizeDiagram } from "../../shared/normalize-model.js";
+import { snapWaypoints } from "../../shared/edge-waypoints.js";
+import { fitEdgeLabels, addLabelPerimeters } from "../../shared/label-perimeter.js";
+import * as mermaidElk from "../../shared/mermaid-elk.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const DRAWIO_BASE_URL = process.env.DRAWIO_BASE_URL || "https://app.diagrams.net/";
-
-// DRAWIO_BROWSER=off (or none, 0, false, as for DRAWIO_ICON_SERVICE_URL) only
-// returns the link: for headless agents, CI and SSH sessions, where there is
-// no browser to open or it would open on the wrong machine (#94).
-const OPEN_BROWSER = !/^(off|none|0|false)$/i.test(process.env.DRAWIO_BROWSER || "");
-
-// The last paragraph of every open_drawio_* result: the user sees the diagram
-// in draw.io, so the reply after it can be short. Without it the model
-// described the diagram it had just drawn, which took longer than the user
-// needed to look at it. With DRAWIO_BROWSER=off the user has seen nothing
-// yet and the URL is the only way to the diagram, so the note says the user
-// opens it through the URL rather than that they see it: the app server
-// found that a note saying the user sees the diagram made a model leave the
-// link out. Result text only, so the tool definitions don't change. The app
-// server ends create_diagram's result the same way (appendAnswerNote).
-const ANSWER_NOTE = (OPEN_BROWSER ? "The user sees the diagram in draw.io" :
-  "The user opens the diagram in draw.io through this URL") +
-  ", so don't describe or list what it shows. " +
-  "Once you're done drawing, reply in at most two sentences besides the URL unless the user asked " +
-  "for an explanation: for example what you assumed or changed.";
-
-// The last paragraph of a create_drawio_file result, the file's counterpart
-// of ANSWER_NOTE: nothing has shown the diagram yet, so the path is what the
-// user needs, and a description of the diagram would only delay the answer.
-const FILE_NOTE = "Give the user the path: they open the file in draw.io. Don't describe or list " +
-  "what the diagram shows; reply in at most two sentences besides the path unless the user " +
-  "asked for an explanation.";
-
-// Mermaid defaults version of the diagrams created from #create=type:mermaid
-// links: draw.io converts them with Mermaid 12's defaults (ELK layout,
-// redux-color theme, neo look for most types) and stores the version in the
-// diagram, so it keeps that look when it is edited later. Same value as the
-// app server's MERMAID_DEFAULTS_VERSION. Older draw.io builds ignore it.
-const MERMAID_DEFAULTS_VERSION = "12";
-
-// Single source for the version reported by --version and the MCP handshake.
-const packageInfo = JSON.parse(
-  readFileSync(join(__dirname, "..", "package.json"), "utf-8")
-);
-
-// Handle CLI metadata flags before any other startup work so they
-// respond without reading the reference files or touching stdio.
-const cliArgs = process.argv.slice(2);
-
-if (cliArgs.length > 0)
-{
-  if (cliArgs[0] === "--help" || cliArgs[0] === "-h")
-  {
-    console.log(`drawio-mcp ${packageInfo.version}
-
-Official draw.io MCP server for opening diagrams in the draw.io editor.
-
-Usage:
-  drawio-mcp              Start the MCP stdio server
-  drawio-mcp --help       Show this help text
-  drawio-mcp --version    Show the package version
-
-Options:
-  -h, --help              Show help
-  -v, --version           Show version`);
-    process.exit(0);
-  }
-  else if (cliArgs[0] === "--version" || cliArgs[0] === "-v")
-  {
-    console.log(packageInfo.version);
-    process.exit(0);
-  }
-  else
-  {
-    console.error(`Unknown option: ${cliArgs[0]}`);
-    console.error("Run `drawio-mcp --help` for usage.");
-    process.exit(1);
-  }
-}
-
-// Reads a file from shared/ once at startup (single source of truth). In the
-// repo: read from shared/. When installed via npm: read from the local copy
-// created by the prepack script.
 function readShared(name)
 {
-  const sharedFile = join(__dirname, "..", "..", "shared", name);
-
-  return readFileSync(existsSync(sharedFile) ? sharedFile : join(__dirname, name), "utf-8");
+  return readFileSync(new URL("../../shared/" + name, import.meta.url), "utf8");
 }
 
 // The full references are served by get_drawio_reference rather than appended
@@ -107,7 +25,7 @@ function readShared(name)
 // oversized description fails the whole batch, other servers' tools included
 // (jgraph/drawio-mcp#76). open_drawio_xml inlines the condensed XML reference
 // (xml-essentials.md) instead, which in LLM tests did as well as the full one.
-const references =
+export const references =
 {
   xml: readShared("xml-reference.md"),
   mermaid: readShared("mermaid-reference.md"),
@@ -119,381 +37,22 @@ const references =
 const xmlEssentials = readShared("xml-essentials.md").trim()
   .replace("defaultLabelBackgroundColor=page;", "");
 
-// Shape search. To keep the npm package lean, the ~4.6 MB shape index is NOT
-// bundled — it is fetched from the CDN on first use through the same
-// ETag-revalidated per-user disk cache as the ELK bundle (cdn-cache.js
-// SHAPE_INDEX: a warm start is a 304, offline falls back to the cached copy)
-// and then kept in memory for the process lifetime. In-repo checkouts read
-// the local file instead, so dev and tests never touch the network. Override
-// the source with DRAWIO_SHAPE_INDEX_URL (an http(s) URL, or a local path).
-// The search algorithm (buildTagMap/searchShapes) is the shared
-// shared/shape-search.js, copied into src/ by copy-shared and bundled.
+let shapes;
+let icons;
 
-// Local-file fast path: repo checkout first, then an optional src/ copy (present
-// only if a consumer chose to bundle it). Absent in a default npm install.
-const localShapeIndexCandidates =
-[
-  join(__dirname, "..", "..", "shape-search", "search-index.json"),
-  join(__dirname, "search-index.json"),
-];
-
-let shapeSearchPromise = null;
-
-// Resolve once to { searchShapes, shapeIndex, tagMap }, cached for the process.
-// Reads a local index if present, otherwise loads SHAPE_INDEX through the CDN
-// cache. On failure the promise is cleared so a later call can retry (e.g.
-// transient network error).
-function loadShapeSearch()
+export async function search(query, limit = 10)
 {
-  if (!shapeSearchPromise)
+  if (typeof query !== "string" || !query.trim()) throw new Error("Expected a shape query");
+  if (!shapes)
   {
-    shapeSearchPromise = (async function()
-    {
-      const mod = await import("./shape-search.js")
-        .catch(function() { return import("../../shared/shape-search.js"); });
-
-      const localPath = localShapeIndexCandidates.find(function(p) { return existsSync(p); });
-      const shapeIndex = (localPath != null)
-        ? JSON.parse(readFileSync(localPath, "utf-8"))
-        : await loadShapeIndex(SHAPE_INDEX);
-      const tagMap = mod.buildTagMap(shapeIndex);
-
-      return { searchShapes: mod.searchShapes, shapeIndex, tagMap };
-    })().catch(function(e)
-    {
-      shapeSearchPromise = null;
-      throw e;
-    });
+    const index = await loadShapeIndex(SHAPE_INDEX);
+    shapes = { index, tags: buildTagMap(index) };
   }
-
-  return shapeSearchPromise;
+  return searchShapes(shapes.index, shapes.tags, query, Math.min(limit || 10, 50));
 }
 
-// Icon service supplementing weak or sparse search_shapes results with brand
-// logos and general-purpose concept icons (the editor sidebar's grouped icon
-// search, shared/icon-search.js). Override the endpoint with
-// DRAWIO_ICON_SERVICE_URL (a self-hosted service base URL, or "off" to
-// disable icon supplementation entirely).
-let iconSearchPromise = null;
-
-// Resolve once to { searchShapesAndIcons, serviceUrl }, cached for the
-// process; null only if the module itself cannot be imported. Same dual-path
-// import as the shape-search module (serviceUrl null means icons disabled —
-// searchShapesAndIcons then runs the local search only).
-function loadIconSearch()
+export async function prepareXml(content, args, notes)
 {
-  if (!iconSearchPromise)
-  {
-    iconSearchPromise = (async function()
-    {
-      const mod = await import("./icon-search.js")
-        .catch(function() { return import("../../shared/icon-search.js"); });
-
-      return {
-        searchShapesAndIcons: mod.searchShapesAndIcons,
-        serviceUrl: mod.resolveIconServiceUrl(process.env.DRAWIO_ICON_SERVICE_URL),
-      };
-    })().catch(function()
-    {
-      // Icon results are strictly a supplement — degrade to local-only
-      return null;
-    });
-  }
-
-  return iconSearchPromise;
-}
-
-// shared/normalize-model.js (the model repairs the desktop CLI's --normalize
-// also applies), copied into src/ by copy-shared — same local-copy-then-repo
-// import as the other shared helpers. Memoized; pure string in, string out.
-let normalizePromise = null;
-
-function loadNormalize()
-{
-  if (!normalizePromise)
-  {
-    normalizePromise = import("./normalize-model.js")
-      .catch(function() { return import("../../shared/normalize-model.js"); });
-  }
-
-  return normalizePromise;
-}
-
-// shared/label-perimeter.js (labelPerimeter=1 on vertices with a label
-// outside the shape, so edges end at the label as in the editor, and the
-// edge label gap and lift of fitEdgeLabels), copied
-// into src/ by copy-shared - same import. Memoized.
-let labelPerimeterPromise = null;
-
-function loadLabelPerimeter()
-{
-  if (!labelPerimeterPromise)
-  {
-    labelPerimeterPromise = import("./label-perimeter.js")
-      .catch(function() { return import("../../shared/label-perimeter.js"); });
-  }
-
-  return labelPerimeterPromise;
-}
-
-// shared/edge-waypoints.js (a waypoint less than 3 px off a fixed
-// connection point's line is moved onto it, so the router adds no jog at the
-// shape), copied into src/ by copy-shared - same import. Memoized.
-let edgeWaypointsPromise = null;
-
-function loadEdgeWaypoints()
-{
-  if (!edgeWaypointsPromise)
-  {
-    edgeWaypointsPromise = import("./edge-waypoints.js")
-      .catch(function() { return import("../../shared/edge-waypoints.js"); });
-  }
-
-  return edgeWaypointsPromise;
-}
-
-// shared/icon-resolver.js and its table shared/icon-table.js (`icon=aws
-// lambda` in a style becomes the official icon), copied into src/ by
-// copy-shared - same import. Memoized: the resolver is built once.
-let iconResolverPromise = null;
-
-function loadIconResolver()
-{
-  if (!iconResolverPromise)
-  {
-    iconResolverPromise = Promise.all(
-    [
-      import("./icon-resolver.js").catch(function() { return import("../../shared/icon-resolver.js"); }),
-      import("./icon-table.js").catch(function() { return import("../../shared/icon-table.js"); }),
-    ]).then(function(mods)
-    {
-      return mods[0].createIconResolver(mods[1].ICON_TABLE, mods[1].ICON_DATA);
-    });
-  }
-
-  return iconResolverPromise;
-}
-
-// shared/repair-xml.js (the mechanical slips LLMs make in XML: text around the
-// diagram, `<` or a stray `&` in attribute values, a layer that is its own
-// parent), copied into src/ by copy-shared — same import. Memoized; pure
-// string helpers, no I/O.
-let repairPromise = null;
-
-function loadRepair()
-{
-  if (!repairPromise)
-  {
-    repairPromise = import("./repair-xml.js")
-      .catch(function() { return import("../../shared/repair-xml.js"); });
-  }
-
-  return repairPromise;
-}
-
-// shared/mermaid-elk.js (the Mermaid ELK layout selector), copied into src/ by
-// copy-shared like the search helpers — same local-copy-then-repo import so an
-// in-repo run works without the copy. Memoized; pure string helpers, no I/O.
-let mermaidElkPromise = null;
-
-function loadMermaidElk()
-{
-  if (!mermaidElkPromise)
-  {
-    mermaidElkPromise = import("./mermaid-elk.js")
-      .catch(function() { return import("../../shared/mermaid-elk.js"); });
-  }
-
-  return mermaidElkPromise;
-}
-
-// Longest URL the Windows shell opens reliably from a .url file:
-// the InternetShortcut handler fails with Win32 error 122 ("The data
-// area passed to a system call is too small") beyond
-// INTERNET_MAX_URL_LENGTH (2083), so stay under it with some headroom.
-const WIN_URL_FILE_MAX_LENGTH = 2000;
-
-/**
- * Builds an HTML page that forwards the browser to the given URL from
- * JavaScript. Browsers accept URLs far beyond OS shell limits, and the
- * fragment carrying the diagram never leaves the client, so this has no
- * practical length cap.
- */
-function buildRedirectHtml(url)
-{
-  // The diagram fragment is percent-encoded, but DRAWIO_BASE_URL comes
-  // from the environment, so escape anything that could break out of
-  // the string literal or close the script element.
-  const escaped = url
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, "\\\"")
-    .replace(/</g, "\\u003C");
-
-  return "<!DOCTYPE html>\n" +
-    "<html>\n" +
-    "<head>\n" +
-    "<meta charset=\"utf-8\">\n" +
-    "<title>draw.io</title>\n" +
-    "</head>\n" +
-    "<body>\n" +
-    "Opening draw.io...\n" +
-    "<script>\n" +
-    "window.location.replace(\"" + escaped + "\");\n" +
-    "</script>\n" +
-    "</body>\n" +
-    "</html>\n";
-}
-
-/**
- * Opens a URL in the default browser (cross-platform)
- */
-function openBrowser(url)
-{
-  let child;
-
-  if (process.platform === "win32")
-  {
-    // cmd.exe's "start" command treats & as a command separator and
-    // drops everything after # in URLs, so the #R/#create= fragment
-    // (which carries the entire diagram payload) is silently lost.
-    // Writing a temporary .url file preserves the full URL intact, but
-    // only up to the shell's InternetShortcut length limit — beyond it
-    // the diagram is opened through a temporary HTML page instead,
-    // which redirects from JavaScript (issue #54).
-    let tmpFile;
-
-    if (url.length <= WIN_URL_FILE_MAX_LENGTH)
-    {
-      tmpFile = join(tmpdir(), "drawio-mcp-" + Date.now() + ".url");
-      writeFileSync(tmpFile, "[InternetShortcut]\r\nURL=" + url + "\r\n");
-    }
-    else
-    {
-      tmpFile = join(tmpdir(), "drawio-mcp-" + Date.now() + ".html");
-      writeFileSync(tmpFile, buildRedirectHtml(url));
-    }
-
-    child = spawn("cmd", ["/c", "start", "", tmpFile], { shell: false, stdio: "ignore" });
-
-    setTimeout(function()
-    {
-      try { unlinkSync(tmpFile); } catch (e) { /* ignore */ }
-    }, 10000);
-  }
-  else if (process.platform === "darwin")
-  {
-    child = spawn("open", [url], { shell: false, stdio: "ignore" });
-  }
-  else
-  {
-    child = spawn("xdg-open", [url], { shell: false, stdio: "ignore" });
-  }
-
-  child.on("error", function(error)
-  {
-    console.error(`Failed to open browser: ${error.message}`);
-  });
-
-  child.unref();
-}
-
-/**
- * Compresses data using pako deflateRaw and encodes as base64
- * This matches the compression used by draw.io tools
- */
-function compressData(data)
-{
-  if (!data || data.length === 0)
-  {
-    return data;
-  }
-  const encoded = encodeURIComponent(data);
-  const compressed = pako.deflateRaw(encoded);
-  return Buffer.from(compressed).toString("base64");
-}
-
-/**
- * Generates a draw.io URL carrying the diagram in its hash: XML as #R (the
- * compressed XML, which draw.io loads as it is), Mermaid and CSV as
- * #create={...}, which draw.io converts in the browser.
- *
- * Why not #create for XML too: after a #create, draw.io rewrites the hash
- * with the diagram it created, and when that differs from the link it loads
- * the link again and asks "All changes will be lost!". A host that re-encodes
- * the link on the way to the browser makes them differ: VS Code opens links
- * as encodeURI(uri.toString(true)). draw.io never rewrites a #R hash.
- */
-function generateDrawioUrl(data, type, options = {})
-{
-  const {
-    lightbox = false,
-    border = 10,
-    dark = false,
-    edit = "_blank",
-  } = options;
-
-  const compressedData = compressData(data);
-  const params = new URLSearchParams();
-
-  if (lightbox)
-  {
-    params.set("lightbox", "1");
-    params.set("edit", "_blank");
-    params.set("border", "10");
-  }
-  else
-  {
-    params.set("grid", "0");
-    params.set("pv", "0");
-  }
-
-  if (dark === true)
-  {
-    params.set("dark", "1");
-  }
-
-  params.set("border", border.toString());
-  params.set("edit", edit);
-
-  let hash;
-
-  if (type === "xml")
-  {
-    hash = "#R" + encodeURIComponent(compressedData);
-  }
-  else
-  {
-    const createObj = {
-      type: type,
-      compressed: true,
-      data: compressedData,
-    };
-
-    if (type === "mermaid")
-    {
-      createObj.version = MERMAID_DEFAULTS_VERSION;
-    }
-
-    hash = "#create=" + encodeURIComponent(JSON.stringify(createObj));
-  }
-
-  const paramsStr = params.toString();
-
-  return DRAWIO_BASE_URL + (paramsStr ? "?" + paramsStr : "") + hash;
-}
-
-/**
- * The passes every XML diagram goes through, for open_drawio_xml and
- * create_drawio_file alike: the repairs, icons by name, the model
- * normalization and, as the arguments ask, the ELK layout or libavoid
- * routing. Returns the XML; `notes` collects what the model should know.
- * `saved` words the notes for a file rather than an opened diagram, and turns
- * a layout that could not run into an error: the file would otherwise be
- * left at its path without the layout, where a retry can't write it again.
- */
-export async function prepareXml(content, args, notes, saved)
-{
-  const shown = saved ? "is saved" : "opened";
 
   // The XML passes to run: the arguments, plus any the model wrote into the
   // XML string instead of passing them (see leakedArguments).
@@ -510,9 +69,8 @@ export async function prepareXml(content, args, notes, saved)
   // well-formed diagram.
   try
   {
-    const repair = await loadRepair();
-    const repaired = repair.repairDiagramXml(content);
-    const leaked = repair.leakedArguments(repaired.trailing, XML_OPTION_VALUES);
+    const repaired = repairDiagramXml(content);
+    const leaked = leakedArguments(repaired.trailing, XML_OPTION_VALUES);
 
     content = repaired.xml;
 
@@ -537,12 +95,17 @@ export async function prepareXml(content, args, notes, saved)
   {
     try
     {
-      const resolver = await loadIconResolver();
-      const icons = resolver.applyToXml(content);
+      if (!icons)
+      {
+        const { createIconResolver } = await import("../../shared/icon-resolver.js");
+        const { ICON_TABLE, ICON_DATA } = await import("../../shared/icon-table.js");
+        icons = createIconResolver(ICON_TABLE, ICON_DATA);
+      }
+      const resolved = icons.applyToXml(content);
 
-      content = icons.xml;
+      content = resolved.xml;
 
-      for (const u of icons.unresolved)
+      for (const u of resolved.unresolved)
       {
         notes.push("NOTE: icon=" + u.name + (u.id != null ? " (cell " + u.id + ")" : "") +
           " matched no icon" + (u.container ?
@@ -550,7 +113,7 @@ export async function prepareXml(content, args, notes, saved)
             "can hold other shapes; style other containers yourself" :
             ": name the provider and the service as the provider calls it (icon=aws lambda, " +
             "icon=azure functions, icon=gcp pub sub, icon=kubernetes pod), or call search_shapes and use its style") +
-          ". It " + shown + " as a plain rectangle.");
+          ". It is saved as a plain rectangle.");
       }
     }
     catch (error)
@@ -570,15 +133,9 @@ export async function prepareXml(content, args, notes, saved)
   // can't parse exactly as it was.
   try
   {
-    const mod = await loadNormalize();
-
-    content = mod.normalizeDiagram(content).xml;
-    const waypoints = await loadEdgeWaypoints();
-
-    content = waypoints.snapWaypoints(content).xml;
-    const labels = await loadLabelPerimeter();
-
-    content = labels.fitEdgeLabels(labels.addLabelPerimeters(content).xml).xml;
+    content = normalizeDiagram(content).xml;
+    content = snapWaypoints(content).xml;
+    content = fitEdgeLabels(addLabelPerimeters(content).xml).xml;
   }
   catch (error)
   {
@@ -600,17 +157,8 @@ export async function prepareXml(content, args, notes, saved)
     {
       const reason = error instanceof Error ? error.message : String(error);
 
-      if (saved)
-      {
-        throw new Error("the ELK layout pass could not run (" + reason + "), so no file was " +
-          "written. Retry, or place the cells yourself and leave out postLayout.");
-      }
-
-      // The layout is the whole point of the request, so say it didn't run
-      // instead of quietly opening an unlaid-out diagram.
-      notes.push("NOTE: the ELK layout pass could not run (" + reason +
-        "); the diagram opened with the coordinates you supplied. " +
-        "Retry, or place the cells yourself.");
+      throw new Error("the ELK layout pass could not run (" + reason + "), so no file was " +
+        "written. Retry, or place the cells yourself and leave out postLayout.");
     }
   }
 
@@ -625,15 +173,12 @@ export async function prepareXml(content, args, notes, saved)
 }
 
 // Define the tools
-const tools =
+export const tools =
 [
   {
     name: "open_drawio_xml",
     description:
-      "Opens the draw.io editor with a diagram from draw.io XML. " +
-      "Use it for custom styling, precise positioning and stencil-based diagrams " +
-      "(cloud, network, P&ID, UI mockups, floor plans); prefer open_drawio_mermaid " +
-      "for flowcharts, sequence, class, ER and the other types Mermaid covers.\n\n" +
+      "Use XML for precise layouts, styling and stencils. Prefer open_drawio_mermaid for standard flowcharts and sequence diagrams.\n\n" +
       xmlEssentials + "\n" +
       "- AWS/Azure/GCP/K8s icons: icon=aws lambda in style; others: search_shapes style.\n" +
       "- Set postLayout \"elk\" for flowcharts, process and tree diagrams (ELK places nodes and " +
@@ -652,17 +197,6 @@ const tools =
           type: "string",
           description:
             "The draw.io XML content in mxGraphModel format.",
-        },
-        lightbox:
-        {
-          type: "boolean",
-          description: "Open in lightbox mode (read-only view). Default: false",
-        },
-        dark:
-        {
-          type: "string",
-          enum: ["auto", "true", "false"],
-          description: "Dark mode setting. Default: auto",
         },
         postLayout:
         {
@@ -706,17 +240,6 @@ const tools =
           description:
             "The CSV content following draw.io's CSV import format.",
         },
-        lightbox:
-        {
-          type: "boolean",
-          description: "Open in lightbox mode (read-only view). Default: false",
-        },
-        dark:
-        {
-          type: "string",
-          enum: ["auto", "true", "false"],
-          description: "Dark mode setting. Default: auto",
-        },
       },
       required: ["content"],
     },
@@ -751,17 +274,6 @@ const tools =
           enum: ["elk"],
           description:
             "Optional ELK layered layout for Mermaid FLOWCHARTS. The only value is \"elk\". draw.io's native Mermaid parser does its own layout, but it produces cramped or unbalanced output once the diagram has any structural complexity — request \"elk\" whenever ANY of these holds: >= ~20 nodes, OR >= 3 decision diamonds (`{...}` shapes), OR any feedback/back-edges (an edge pointing back to an earlier node, e.g. an error path looping to a retry), OR >= 3 distinct endpoints. The flow direction follows the flowchart code (`flowchart TD/TB` vs `LR/RL`), so there is no direction field here. Ignored for non-flowchart diagram types (sequence, class, ER, gantt, …), which lay themselves out.",
-        },
-        lightbox:
-        {
-          type: "boolean",
-          description: "Open in lightbox mode (read-only view). Default: false",
-        },
-        dark:
-        {
-          type: "string",
-          enum: ["auto", "true", "false"],
-          description: "Dark mode setting. Default: auto",
         },
       },
       required: ["content"],
@@ -885,18 +397,18 @@ const XML_OPTION_VALUES =
 };
 
 // create_drawio_file saves what open_drawio_xml would open: the same XML,
-// options and passes, written to a new local .drawio file instead of a link.
+// options and passes, written to a new local .drawio file.
 // Listed with the page tools, which change the file later.
 tools.splice(tools.findIndex(function(tool) { return tool.name === "list_pages"; }), 0,
 {
   name: "create_drawio_file",
   description:
     "Saves a diagram as a new local .drawio file, for when the user wants a diagram file " +
-    "(for example in a project's docs) rather than a diagram opened in the browser. " +
+    "(for example in a project's docs) without opening an editor. " +
     "Write the XML as for open_drawio_xml: its rules, icon names, postLayout and routing apply here " +
     "too, and the same repairs run before the file is written. " +
     "Never replaces a file: to change an existing diagram use list_pages, get_page and set_page. " +
-    "The user opens the file in draw.io Desktop, the draw.io extension for VS Code or app.diagrams.net.",
+    "Open the file in draw.io Tauri.",
   inputSchema:
   {
     type: "object",
@@ -930,9 +442,7 @@ tools.push({
     "Search the draw.io shape library by keywords. Returns matching shapes with " +
     "their exact style strings, dimensions, and titles. Covers ~10,000 built-in " +
     "stencils (cloud architecture, network topology, P&ID, electrical, Cisco, " +
-    "Kubernetes, BPMN) and, when those are sparse, supplements results with the " +
-    "draw.io icon service (brand/product logos and general-purpose concept icons, " +
-    "e.g. 'react', 'slack', 'shopping cart', 'solar panel'). Use ONLY for diagrams " +
+    "Kubernetes, BPMN). Use ONLY for diagrams " +
     "that need industry-specific, branded, or pictorial icons. Do NOT use for " +
     "standard diagram types like flowcharts, UML, ERD, org charts, or mind maps — " +
     "these use basic geometric shapes (rectangles, diamonds, circles, cylinders) " +
@@ -960,487 +470,28 @@ tools.push({
   },
 });
 
-// DRAWIO_LIVE_EDITOR=on serves a draw.io editor page on 127.0.0.1 and adds
-// get_editor_selection, which reads the selection in that editor (#130).
-// Off by default: nothing listens and the tool isn't listed.
-// DRAWIO_LIVE_EDITOR_PORT fixes the port (default: any free port).
-// A DRAWIO_BASE_URL the editor page can't embed (not an absolute http(s) URL;
-// the other tools only append to it) keeps the server and its other tools
-// running: nothing listens and get_editor_selection says why.
-function liveEditorOptions()
+for (const tool of tools.filter(t => t.name.startsWith("open_drawio_")))
 {
-  const options =
-  {
-    port: parseLiveEditorPort(process.env.DRAWIO_LIVE_EDITOR_PORT),
-    log: function(message) { console.error(message); },
-  };
-
-  try
-  {
-    options.embedUrl = embedUrlFor(process.env.DRAWIO_BASE_URL || DEFAULT_EMBED_URL);
-  }
-  catch (error)
-  {
-    options.configError = error.message;
-  }
-
-  return options;
+  tool.description = "Open locally in draw.io Tauri on macOS. Returns a file path. " + tool.description;
 }
 
-const LIVE_EDITOR = isLiveEditorEnabled(process.env.DRAWIO_LIVE_EDITOR) ?
-  createLiveEditor(liveEditorOptions()) : null;
-
-if (LIVE_EDITOR != null)
+export async function prepareDiagram(type, args, notes)
 {
-  tools.push({
-    name: "get_editor_selection",
-    description:
-      "Reads what the user has selected right now in the live draw.io editor this server " +
-      "serves on localhost. Use it when the user points at something in the diagram they have " +
-      "open there (\"look at this\", \"which shape have I selected?\"). Returns the editor " +
-      "session, the page (id and name) and every selected cell with its id, type, current " +
-      "label (edits not yet saved to a file included), its container and, for connectors, " +
-      "source and target with their labels. Read-only. Nothing selected returns an empty " +
-      "selection. Without a connected editor the result says \"editor session unavailable\" " +
-      "and gives the link the user opens to start one; it never reads a saved file instead. " +
-      "With several editor tabs open it reads the one the user used last; pass session to " +
-      "read another.",
-    annotations: { title: "Get editor selection", readOnlyHint: true, openWorldHint: false },
-    inputSchema:
-    {
-      type: "object",
-      properties:
-      {
-        session:
-        {
-          type: "string",
-          description: "Optional editor session id from an earlier result; default: the session the user used last.",
-        },
-      },
-    },
-  });
-}
-
-const tauri = process.env.DRAWIO_TARGET === "tauri";
-
-if (tauri)
-{
-  for (const tool of tools.filter(function(t) { return t.name.startsWith("open_drawio_"); }))
+  let content = args.content;
+  if (typeof content !== "string" || !content.trim()) throw new Error("Expected diagram content");
+  if (type === "xml") return toDrawioFile(await prepareXml(content, args, notes));
+  if (type === "csv")
   {
-    tool.description = "Open locally in draw.io Tauri on macOS. Returns a file path. " +
-      "Window theme and lightbox settings are ignored. " + tool.description;
+    const { convertSource } = await import("../../shared/convert/index.js");
+    const result = await convertSource("csv", content);
+    if (!result.xml) throw new Error(result.error || result.reason || "Unsupported CSV. Use draw.io XML.");
+    notes.push(...(result.warnings || []));
+    return toDrawioFile(result.xml);
   }
-}
-
-export { tools };
-
-export async function executeTool({ name, arguments: args }, native = false)
-{
-  try
+  if (args.postLayout === "elk")
   {
-    if (name === "get_editor_selection" && LIVE_EDITOR != null)
-    {
-      return { content: [{ type: "text", text: formatEditorSelection(await LIVE_EDITOR.getSelection(args || {})) }] };
-    }
-
-    if (name === "get_drawio_reference")
-    {
-      const format = args?.format;
-
-      if (!Object.hasOwn(references, format))
-      {
-        return {
-          content: [{ type: "text", text: "Error: format must be \"xml\" or \"mermaid\"" }],
-          isError: true,
-        };
-      }
-
-      return {
-        content: [{ type: "text", text: references[format] }],
-      };
-    }
-
-    if (name === "search_shapes")
-    {
-      const query = args?.query;
-
-      if (!query)
-      {
-        return {
-          content: [{ type: "text", text: "Error: query parameter is required" }],
-          isError: true,
-        };
-      }
-
-      let shapeSearch;
-
-      try
-      {
-        shapeSearch = await loadShapeSearch();
-      }
-      catch (e)
-      {
-        return {
-          content: [{ type: "text", text: "Error: could not load the shape search index (" + e.message + "). Set DRAWIO_SHAPE_INDEX_URL to override the source." }],
-          isError: true,
-        };
-      }
-
-      const limit = Math.min(args?.limit || 10, 50);
-      const iconSearch = await loadIconSearch();
-      const results = iconSearch
-        ? await iconSearch.searchShapesAndIcons(shapeSearch.shapeIndex,
-            shapeSearch.tagMap, query, limit, { serviceUrl: iconSearch.serviceUrl })
-        : shapeSearch.searchShapes(shapeSearch.shapeIndex, shapeSearch.tagMap, query, limit);
-
-      if (results.length === 0)
-      {
-        return {
-          content: [{ type: "text", text: `No shapes found for query: ${query}` }],
-        };
-      }
-
-      return {
-        content: [{ type: "text", text: JSON.stringify(results, null, 2) }],
-      };
-    }
-
-    if (name === "create_drawio_file")
-    {
-      const filePath = args?.path;
-      const inputContent = args?.content;
-
-      if (!filePath || typeof filePath !== "string")
-      {
-        return {
-          content: [{ type: "text", text: "Error: path parameter is required" }],
-          isError: true,
-        };
-      }
-
-      if (!inputContent || typeof inputContent !== "string")
-      {
-        return {
-          content: [{ type: "text", text: "Error: content parameter must be the diagram XML as a string" }],
-          isError: true,
-        };
-      }
-
-      // Before the passes, which take seconds with a layout: a path that
-      // can't be written fails at once (only .drawio paths are looked at).
-      assertCanCreate(filePath);
-
-      // Compressed pages written out first: the passes read plain pages
-      // only, so icons by name, the repairs and the layout would skip them.
-      const notes = [];
-      const xml = await prepareXml(expandPages(inputContent), args, notes, true);
-      const created = createDiagramFile(filePath, xml);
-
-      return {
-        content:
-        [
-          {
-            type: "text",
-            text: `Created ${created.path} (${created.pages} page${created.pages === 1 ? "" : "s"}).` +
-              (notes.length > 0 ? "\n\n" + notes.join("\n") : "") +
-              "\n\n" + FILE_NOTE,
-          },
-        ],
-      };
-    }
-
-    if (name === "list_pages" || name === "get_page" || name === "set_page")
-    {
-      const filePath = args?.path;
-
-      if (!filePath)
-      {
-        return {
-          content: [{ type: "text", text: "Error: path parameter is required" }],
-          isError: true,
-        };
-      }
-
-      // Restrict which local files the tools may touch before checking
-      // existence, so arbitrary paths aren't probed at all.
-      assertPagePath(filePath);
-
-      if (!existsSync(filePath))
-      {
-        return {
-          content: [{ type: "text", text: `Error: file not found: ${filePath}` }],
-          isError: true,
-        };
-      }
-
-      if (name === "list_pages")
-      {
-        const fileText = readFileSync(filePath, "utf8");
-        const meta = listPageMeta(fileText);
-
-        return {
-          content: [{ type: "text", text: JSON.stringify(meta, null, 2) }],
-        };
-      }
-
-      const page = args?.page;
-
-      if (page == null)
-      {
-        return {
-          content: [{ type: "text", text: "Error: page parameter is required" }],
-          isError: true,
-        };
-      }
-
-      if (name === "get_page")
-      {
-        const result = readPageXml(filePath, page);
-
-        return {
-          content: [{ type: "text", text: result.xml }],
-        };
-      }
-
-      const newContent = args?.content;
-
-      if (!newContent)
-      {
-        return {
-          content: [{ type: "text", text: "Error: content parameter is required" }],
-          isError: true,
-        };
-      }
-
-      const result = writePageXml(filePath, page, newContent);
-
-      return {
-        content: [{ type: "text", text: `Updated page ${result.index} ("${result.name}") in ${filePath}.` }],
-      };
-    }
-
-    let content;
-    let type;
-    const lightbox = args?.lightbox === true;
-    const darkArg = args?.dark;
-    const dark = darkArg === "true" ? true : darkArg === "false" ? false : "auto";
-
-    const inputContent = args?.content;
-
-    if (!inputContent)
-    {
-      return {
-        content:
-        [
-          {
-            type: "text",
-            text: "Error: content parameter is required",
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    if (typeof inputContent !== "string")
-    {
-      const actualType = typeof inputContent;
-      const preview = JSON.stringify(inputContent).substring(0, 200);
-
-      return {
-        content:
-        [
-          {
-            type: "text",
-            text: `Error: content parameter must be a string, but received ${actualType}: ${preview}\n\n` +
-              "Common mistake: passing a JSON object or nested structure instead of a plain string. " +
-              "Make sure the diagram content (XML, CSV, or Mermaid) is passed directly as a string value.",
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    content = inputContent;
-
-    switch (name)
-    {
-      case "open_drawio_xml":
-        type = "xml";
-        break;
-      case "open_drawio_csv":
-        type = "csv";
-        break;
-      case "open_drawio_mermaid":
-        type = "mermaid";
-        break;
-      default:
-        return {
-          content:
-          [
-            {
-              type: "text",
-              text: `Error: Unknown tool "${name}"`,
-            },
-          ],
-          isError: true,
-        };
-    }
-
-    const notes = [];
-
-    if (type === "xml")
-    {
-      content = await prepareXml(content, args, notes, tauri);
-    }
-
-    // Mermaid: selecting ELK is a text transform on the source — draw.io runs
-    // the layout itself when it converts the Mermaid behind the #create= URL
-    // (EditorUi.isMermaidElkFlowchart -> applyMermaidElkPostPass), so there is
-    // nothing to compute here.
-    if (type === "mermaid" && args?.postLayout === "elk")
-    {
-      try
-      {
-        const mermaidElk = await loadMermaidElk();
-
-        if (mermaidElk.isFlowchartSource(content))
-        {
-          content = mermaidElk.withElkLayout(content);
-        }
-        else
-        {
-          notes.push("NOTE: postLayout only applies to Mermaid flowcharts — " +
-            "ignored for this diagram type (" +
-            (mermaidElk.mermaidDiagramType(content) || "unknown") +
-            "), which lays itself out.");
-        }
-      }
-      catch (error)
-      {
-        notes.push("NOTE: the ELK layout selector could not be applied (" +
-          (error instanceof Error ? error.message : String(error)) +
-          "); the diagram opened with draw.io's default Mermaid layout.");
-      }
-    }
-
-    if (tauri)
-    {
-      if (native)
-      {
-        const { prepareDiagram } = await import("./tauri.js");
-        return { diagram: await prepareDiagram(type, content, notes), notes };
-      }
-
-      const { openTauri } = await import("./tauri.js");
-      const path = await openTauri(type, content, notes);
-
-      return { content: [{ type: "text", text: ["Sent to draw.io Tauri: " + path, ...notes].join("\n") }] };
-    }
-
-    const url = generateDrawioUrl(content, type, { lightbox, dark });
-
-    if (OPEN_BROWSER)
-    {
-      openBrowser(url);
-    }
-
-    return {
-      content:
-      [
-        {
-          type: "text",
-          text: `Draw.io Editor URL:\n${url}\n\n` +
-            (OPEN_BROWSER ? "The diagram has been opened in your default browser." :
-              "No browser was opened (DRAWIO_BROWSER=off): give the user this URL, which opens the diagram in draw.io.") +
-            (notes.length > 0 ? "\n\n" + notes.join("\n") : "") +
-            "\n\n" + ANSWER_NOTE,
-        },
-      ],
-    };
+    if (mermaidElk.isFlowchartSource(content)) content = mermaidElk.withElkLayout(content);
+    else notes.push("NOTE: postLayout only applies to Mermaid flowcharts.");
   }
-  catch (error)
-  {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    return {
-      content:
-      [
-        {
-          type: "text",
-          text: `Error: ${errorMessage}`,
-        },
-      ],
-      isError: true,
-    };
-  }
-}
-
-// get_editor_selection's result: the JSON, after one sentence for the cases a
-// model might otherwise misread (unavailable, nothing selected).
-function formatEditorSelection(result)
-{
-  let lead = "";
-
-  if (result.status !== "ok")
-  {
-    lead = "Editor session unavailable: " + result.reason + ". Nothing was read from a saved file. " +
-      (result.openUrl != null ? "To connect an editor, the user opens openUrl in a browser, opens " +
-        "or draws the diagram there (Open file… loads a .drawio file), selects the shapes and asks again.\n\n" : "\n\n");
-  }
-  else if (result.selection.length === 0)
-  {
-    lead = "Nothing is selected in the editor.\n\n";
-  }
-  else if (result.omittedCells != null)
-  {
-    lead = "The selection has " + (result.selection.length + result.omittedCells) + " cells; the first " +
-      result.selection.length + " are listed, the selected ones first.\n\n";
-  }
-
-  return lead + JSON.stringify(result);
-}
-
-// Start the server
-async function main()
-{
-  const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
-  const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
-  const { ListToolsRequestSchema, CallToolRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
-  // Create the MCP server
-  const server = new Server(
-    {
-      name: "drawio-mcp",
-      version: packageInfo.version,
-    },
-    {
-      capabilities:
-      {
-        tools: {},
-      },
-    }
-  );
-
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
-  server.setRequestHandler(CallToolRequestSchema, request => executeTool(request.params));
-
-  if (LIVE_EDITOR != null)
-  {
-    LIVE_EDITOR.start();
-
-    // The page server would keep the process alive after the client is gone.
-    process.stdin.on("end", function() { LIVE_EDITOR.stop(); });
-    process.stdin.on("close", function() { LIVE_EDITOR.stop(); });
-  }
-
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  console.error("Draw.io MCP server running on stdio");
-}
-
-if (process.env.DRAWIO_NATIVE_WORKER !== "1")
-{
-  main().catch((error) =>
-  {
-    console.error("Fatal error:", error);
-    process.exit(1);
-  });
+  return content;
 }

@@ -13,22 +13,27 @@ old=$(git show -s --format=%s "$base" | awk '{print $NF}')
 git merge-base --is-ancestor "$old" "$tip" || { echo "Review rewritten upstream history." >&2; exit 1; }
 
 # Keep the original layout for relative imports, but exclude unrelated apps and plugins.
-for path in LICENSE docs/tool-server-tools.md shared mcp-tool-server; do
+for path in LICENSE shared mcp-tool-server/src/index.js mcp-tool-server/src/pages.js mcp-tool-server/vendor; do
   git cat-file -e "$tip:$path"
 done
 tree=$(
   tmp=$(mktemp -d)
   trap 'rm -f "$tmp/index" "$tmp/files"; rmdir "$tmp"' EXIT
   export GIT_INDEX_FILE="$tmp/index"
-  git ls-tree -r "$tip" -- LICENSE docs/tool-server-tools.md shared mcp-tool-server >"$tmp/files"
+  # Follow selected source paths, never the old npm entry points or browser tests.
+  set -- LICENSE shared mcp-tool-server/vendor mcp-tool-server/AGENTS.md mcp-tool-server/CLAUDE.md
+  for file in mcp/mcp-tool-server/src/*.js mcp/mcp-tool-server/test/*.test.js; do
+    set -- "$@" "${file#mcp/}"
+  done
+  git ls-tree -r "$tip" -- "$@" >"$tmp/files"
   git update-index --index-info <"$tmp/files"
   git write-tree
 )
-if test "$tree" = "$(git rev-parse "$base^{tree}")"; then
+if test "$old" = "$tip" || test "$tree" = "$(git rev-parse "$base^{tree}")"; then
   echo "MCP files are current at $tip"
   exit 0
 fi
-next=$(git commit-tree "$tree" -p "$base" -m "Filtered jgraph/drawio-mcp at $tip" -m "Include the stdio server, shared sources, tool documentation and license.")
+next=$(git commit-tree "$tree" -p "$base" -m "Filtered jgraph/drawio-mcp at $tip" -m "Include the drawing modules, algorithm tests, shared sources and license.")
 git subtree merge --prefix=mcp -m "Update draw.io MCP from $tip
 
 Merge the filtered upstream snapshot with local Tauri changes." "$next"

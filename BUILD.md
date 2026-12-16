@@ -28,8 +28,7 @@ git clone --depth 1 --branch v32.8.8 https://github.com/jgraph/drawio.git drawio
 test "$(git -C drawio rev-parse HEAD)" = 2b09b3e228467cb4b74c2318ad364d5542ec76fb
 ```
 
-The packaging step builds the locked Rust MCP crate, installs locked npm
-dependencies without lifecycle scripts and verifies SHA-256 digests of the
+The packaging step builds the locked Rust MCP crate and verifies SHA-256 digests of the
 Node.js 24.24.0 ARM64 distribution and upstream shape index. Network access
 is required on the first build. The package includes the runtime license.
 The app is signed again after installing the helpers. The stdio smoke test
@@ -97,6 +96,7 @@ The disk image contains local Fusion resources. Keep it out of public source rel
 
 ```sh
 npm test
+npm --prefix mcp test
 npm run smoke
 node src/test/cli.mjs "$app/Contents/MacOS/drawio-tauri"
 ```

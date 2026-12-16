@@ -1,12 +1,9 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-
-// Runs the real server over stdio and checks what a client sees in tools/list
-// and get_drawio_reference.
+import { deflateRawSync } from "node:zlib";
+import { expandPages, toDrawioFile } from "../src/pages.js";
+import { tools, references, prepareDiagram, prepareXml } from "../src/index.js";
 
 // Clients index tool descriptions: VS Code Copilot embeds them in batches for
 // its tool search, and one description over the embedding limit fails the
@@ -15,34 +12,13 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 // they are served by get_drawio_reference now, and this keeps them out.
 const MAX_DESCRIPTION_LENGTH = 2048;
 
-const server = fileURLToPath(new URL("../src/index.js", import.meta.url));
-
 function readShared(name)
 {
   return readFileSync(new URL("../../shared/" + name, import.meta.url), "utf-8");
 }
 
-let client;
-
-before(async function()
+test("every tool description stays short", function()
 {
-  client = new Client({ name: "tools-test", version: "0.0.0" });
-  await client.connect(new StdioClientTransport(
-  {
-    command: process.execPath,
-    args: [server],
-    stderr: "ignore",
-  }));
-});
-
-after(async function()
-{
-  await client.close();
-});
-
-test("every tool description stays short", async function()
-{
-  const { tools } = await client.listTools();
 
   assert.ok(tools.length > 0);
 
@@ -54,9 +30,8 @@ test("every tool description stays short", async function()
   }
 });
 
-test("the diagram tools point at get_drawio_reference", async function()
+test("the diagram tools point at get_drawio_reference", function()
 {
-  const { tools } = await client.listTools();
   const byName = Object.fromEntries(tools.map(function(tool) { return [tool.name, tool]; }));
 
   assert.deepEqual(byName.get_drawio_reference.inputSchema.properties.format.enum,
@@ -65,9 +40,8 @@ test("the diagram tools point at get_drawio_reference", async function()
   assert.match(byName.open_drawio_mermaid.description, /get_drawio_reference with format "mermaid"/);
 });
 
-test("open_drawio_xml inlines the XML essentials", async function()
+test("open_drawio_xml inlines the XML essentials", function()
 {
-  const { tools } = await client.listTools();
   const xmlTool = tools.find(function(tool) { return tool.name === "open_drawio_xml"; });
 
   const essentials = readShared("xml-essentials.md").trim();
@@ -78,24 +52,31 @@ test("open_drawio_xml inlines the XML essentials", async function()
   assert.ok(!xmlTool.description.includes("defaultLabelBackgroundColor"));
 });
 
-test("get_drawio_reference returns the shared references", async function()
-{
-  const xml = await client.callTool({ name: "get_drawio_reference", arguments: { format: "xml" } });
-  const mermaid = await client.callTool({ name: "get_drawio_reference", arguments: { format: "mermaid" } });
 
-  assert.equal(xml.isError, undefined);
-  assert.deepEqual(xml.content, [{ type: "text", text: readShared("xml-reference.md") }]);
-  assert.equal(mermaid.isError, undefined);
-  assert.deepEqual(mermaid.content, [{ type: "text", text: readShared("mermaid-reference.md") }]);
+test("reference sources, CSV and Mermaid transformations", async function()
+{
+  assert.equal(references.xml, readShared("xml-reference.md"));
+  assert.equal(references.mermaid, readShared("mermaid-reference.md"));
+  assert.match(await prepareDiagram("csv", {content:"name\nAlpha\nBeta"}, []), /<mxfile[^]*Alpha[^]*Beta/);
+  const content = "flowchart LR\nA-->B";
+  assert.equal(await prepareDiagram("mermaid", {content}, []), content);
+  assert.match(await prepareDiagram("mermaid", {content, postLayout:"elk"}, []), /elk/i);
 });
 
-test("get_drawio_reference rejects an unknown format", async function()
-{
-  for (const args of [{ format: "csv" }, { format: "toString" }, {}])
-  {
-    const result = await client.callTool({ name: "get_drawio_reference", arguments: args });
+const xml = '<mxGraphModel adaptiveColors="auto"><root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
+  '<mxCell id="a" value="Start" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="1">' +
+  '<mxGeometry x="40" y="40" width="120" height="60" as="geometry"/></mxCell>' +
+  '<mxCell id="b" value="End" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="1">' +
+  '<mxGeometry x="40" y="200" width="120" height="60" as="geometry"/></mxCell>' +
+  '<mxCell id="e" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" parent="1" source="a" target="b"/>' +
+  "</root></mxGraphModel>";
 
-    assert.equal(result.isError, true, JSON.stringify(args));
-    assert.match(result.content[0].text, /format must be "xml" or "mermaid"/);
-  }
+test("compressed pages expand before repair and icon resolution", async function()
+{
+  const icon = xml.replace("rounded=1;whiteSpace=wrap;html=1;", "icon=aws lambda;");
+  const compressed = deflateRawSync(encodeURIComponent(icon)).toString("base64");
+  const file = '<mxfile><diagram id="p1" name="Compressed">' + compressed + "</diagram></mxfile>";
+  const result = toDrawioFile(await prepareXml(expandPages(file), {}, []));
+  assert.match(result, /resIcon=mxgraph\.aws4\.lambda;/);
+  assert.match(result, /<mxCell id="e"[^>]*>\s*<mxGeometry relative="1" as="geometry"/);
 });

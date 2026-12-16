@@ -1,39 +1,15 @@
-import { test, mock } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import pako from "pako";
-import {
-  assertPagePath,
-  parseDiagrams,
-  listPageMeta,
-  decompressDiagram,
-  findPage,
-  readPageXml,
-  writePageXml,
-  assertNewFilePath,
-  toDrawioFile,
-  createDiagramFile,
-} from "../src/pages.js";
+import { deflateRawSync } from "node:zlib";
+import { parseDiagrams, listPageMeta, findPage, decompressDiagram,
+  pageFromText, replacePage, toDrawioFile } from "../src/pages.js";
 
 const PAGE1_XML = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>';
 const PAGE2_XML = '<mxGraphModel><root><mxCell id="0"/><mxCell id="2" parent="0" value="two"/></root></mxGraphModel>';
 
 function compress(xml)
 {
-  return Buffer.from(pako.deflateRaw(encodeURIComponent(xml))).toString("base64");
-}
-
-function makeFile(name, content)
-{
-  const dir = mkdtempSync(join(tmpdir(), "drawio-pages-"));
-  const filePath = join(dir, name);
-  writeFileSync(filePath, content, "utf8");
-  return filePath;
+  return deflateRawSync(encodeURIComponent(xml)).toString("base64");
 }
 
 const MIXED_FILE =
@@ -54,29 +30,26 @@ test("listPageMeta returns index, id, name, size for every page", function ()
   assert.equal(meta[2].approxSizeBytes, 0);
 });
 
-test("readPageXml resolves by index, name, and id", function ()
+test("pageFromText resolves by index, name, and id", function ()
 {
-  const filePath = makeFile("mixed.drawio", MIXED_FILE);
 
-  assert.equal(readPageXml(filePath, "0").xml, PAGE1_XML);
-  assert.equal(readPageXml(filePath, "First").xml, PAGE1_XML);
-  assert.equal(readPageXml(filePath, "id-one").xml, PAGE1_XML);
+  assert.equal(pageFromText(MIXED_FILE, "0").xml, PAGE1_XML);
+  assert.equal(pageFromText(MIXED_FILE, "First").xml, PAGE1_XML);
+  assert.equal(pageFromText(MIXED_FILE, "id-one").xml, PAGE1_XML);
 });
 
-test("readPageXml decompresses a compressed page", function ()
+test("pageFromText decompresses a compressed page", function ()
 {
-  const filePath = makeFile("mixed.drawio", MIXED_FILE);
 
-  assert.equal(readPageXml(filePath, "1").xml, PAGE2_XML);
+  assert.equal(pageFromText(MIXED_FILE, "1").xml, PAGE2_XML);
 });
 
 test("a page with a numeric name is reachable via its id", function ()
 {
-  const filePath = makeFile("mixed.drawio", MIXED_FILE);
 
   // "2" is parsed as an index (the Empty page), but id still works.
-  assert.equal(readPageXml(filePath, "2").xml, "");
-  assert.equal(readPageXml(filePath, "id-two").xml, PAGE2_XML);
+  assert.equal(pageFromText(MIXED_FILE, "2").xml, "");
+  assert.equal(pageFromText(MIXED_FILE, "id-two").xml, PAGE2_XML);
 });
 
 test("findPage errors on out-of-range index, unknown name, duplicate names", function ()
@@ -91,74 +64,61 @@ test("findPage errors on out-of-range index, unknown name, duplicate names", fun
   assert.throws(function () { findPage(dupes, "Same"); }, /Multiple pages named "Same".*indices: 0, 1/);
 });
 
-test("writePageXml replaces one page and leaves the rest byte-identical", function ()
+test("replacePage replaces one page and leaves the rest byte-identical", function ()
 {
-  const filePath = makeFile("mixed.drawio", MIXED_FILE);
   const newXml = '<mxGraphModel><root><mxCell id="0"/><mxCell id="9" parent="0"/></root></mxGraphModel>';
 
-  const result = writePageXml(filePath, "First", newXml);
+  const result = replacePage(MIXED_FILE, "First", newXml);
   assert.equal(result.compressed, false);
 
-  const text = readFileSync(filePath, "utf8");
+  const text = result.updated;
   assert.equal(text, MIXED_FILE.replace(PAGE1_XML, newXml));
-  assert.equal(readPageXml(filePath, "id-two").xml, PAGE2_XML);
+  assert.equal(pageFromText(result.updated, "id-two").xml, PAGE2_XML);
 });
 
-test("writePageXml keeps a compressed page compressed", function ()
+test("replacePage keeps a compressed page compressed", function ()
 {
-  const filePath = makeFile("mixed.drawio", MIXED_FILE);
   const newXml = '<mxGraphModel><root><mxCell id="0"/></root></mxGraphModel>';
 
-  const result = writePageXml(filePath, "id-two", newXml);
+  const result = replacePage(MIXED_FILE, "id-two", newXml);
   assert.equal(result.compressed, true);
 
-  const page = parseDiagrams(readFileSync(filePath, "utf8"))[1];
+  const page = parseDiagrams(result.updated)[1];
   assert.ok(!page.body.startsWith("<"), "body should still be compressed");
-  assert.equal(readPageXml(filePath, "id-two").xml, newXml);
+  assert.equal(pageFromText(result.updated, "id-two").xml, newXml);
 });
 
-test("writePageXml handles self-closing <diagram/> pages without corrupting the file", function ()
+test("replacePage handles self-closing <diagram/> pages without corrupting the file", function ()
 {
-  const filePath = makeFile("mixed.drawio", MIXED_FILE);
   const newXml = '<mxGraphModel><root><mxCell id="0"/></root></mxGraphModel>';
 
-  writePageXml(filePath, "Empty", newXml);
+  const result = replacePage(MIXED_FILE, "Empty", newXml);
 
-  const meta = listPageMeta(readFileSync(filePath, "utf8"));
+  const meta = listPageMeta(result.updated);
   assert.equal(meta.length, 3);
-  assert.equal(readPageXml(filePath, "Empty").xml, newXml);
-  assert.equal(readPageXml(filePath, "First").xml, PAGE1_XML);
+  assert.equal(pageFromText(result.updated, "Empty").xml, newXml);
+  assert.equal(pageFromText(result.updated, "First").xml, PAGE1_XML);
 });
 
-test("writePageXml rejects content that is not a single mxGraphModel", function ()
+test("replacePage rejects content that is not a single mxGraphModel", function ()
 {
-  const filePath = makeFile("mixed.drawio", MIXED_FILE);
 
   assert.throws(function ()
   {
-    writePageXml(filePath, "First", "<mxfile><diagram>x</diagram></mxfile>");
+    replacePage(MIXED_FILE, "First", "<mxfile><diagram>x</diagram></mxfile>");
   }, /must be plain <mxGraphModel> XML/);
 });
 
-test("writePageXml rejects content containing <diagram> tags (structure injection)", function ()
+test("replacePage rejects content containing <diagram> tags (structure injection)", function ()
 {
-  const filePath = makeFile("mixed.drawio", MIXED_FILE);
   const injection = `${PAGE1_XML}</diagram><diagram name="evil">payload`;
 
   assert.throws(function ()
   {
-    writePageXml(filePath, "First", injection);
+    replacePage(MIXED_FILE, "First", injection);
   }, /must not contain <diagram> tags/);
 
-  assert.equal(readFileSync(filePath, "utf8"), MIXED_FILE);
-});
 
-test("assertPagePath only allows .drawio and .xml files", function ()
-{
-  assertPagePath("/tmp/a.drawio");
-  assertPagePath("/tmp/b.XML");
-  assert.throws(function () { assertPagePath("/etc/passwd"); }, /Only .drawio and .xml/);
-  assert.throws(function () { assertPagePath("notes.txt"); }, /Only .drawio and .xml/);
 });
 
 test("decompressDiagram enforces the inflated size cap", function ()
@@ -217,31 +177,19 @@ test("toDrawioFile rejects XML that draw.io can't open", function ()
   }, /page 0 \("x"\) holds no <mxGraphModel>/);
 });
 
-test("createDiagramFile writes no file for XML that draw.io can't open", function ()
-{
-  const dir = mkdtempSync(join(tmpdir(), "drawio-create-"));
-
-  assert.throws(function ()
-  {
-    createDiagramFile(join(dir, "broken.drawio"), '<mxGraphModel><root><mxCell id="0"></root></mxGraphModel>');
-  }, /not well-formed/);
-  assert.equal(existsSync(join(dir, "broken.drawio")), false);
-});
-
 test("a page name with > in it is listed, read and changed like any other", function ()
 {
   // Valid XML: only < and & must be escaped in an attribute value.
   const file = `<mxfile><diagram id="p1" name="A > B">${PAGE1_XML}</diagram>` +
     `<diagram id="p2" name="C">${compress(PAGE2_XML)}</diagram></mxfile>`;
-  const filePath = makeFile("arrow.drawio", file);
 
   assert.deepEqual(listPageMeta(file).map(function (m) { return [m.id, m.name, m.approxSizeBytes]; }),
     [["p1", "A > B", Buffer.byteLength(PAGE1_XML, "utf8")], ["p2", "C", compress(PAGE2_XML).length]]);
-  assert.equal(readPageXml(filePath, "A > B").xml, PAGE1_XML);
+  assert.equal(pageFromText(file, "A > B").xml, PAGE1_XML);
 
-  writePageXml(filePath, "A > B", PAGE2_XML);
+  const result = replacePage(file, "A > B", PAGE2_XML);
 
-  assert.equal(readFileSync(filePath, "utf8"), file.replace(PAGE1_XML, PAGE2_XML));
+  assert.equal(result.updated, file.replace(PAGE1_XML, PAGE2_XML));
 });
 
 test("toDrawioFile rejects content that is no diagram", function ()
@@ -255,112 +203,14 @@ test("toDrawioFile rejects content that is no diagram", function ()
   }, /must not contain <diagram> tags/);
 });
 
-test("createDiagramFile writes a new file the page tools read", function ()
+
+test("malformed page changes fail before compression or replacement", function()
 {
-  const dir = mkdtempSync(join(tmpdir(), "drawio-create-"));
-  const filePath = join(dir, "new.drawio");
-  const created = createDiagramFile(filePath, PAGE1_XML);
-
-  assert.deepEqual(created, { path: filePath, pages: 1 });
-  assert.equal(readPageXml(filePath, "0").xml, PAGE1_XML);
-  assert.equal(readPageXml(filePath, "Page-1").xml, PAGE1_XML);
-});
-
-test("createDiagramFile never replaces a file", function ()
-{
-  const filePath = makeFile("taken.drawio", MIXED_FILE);
-
-  assert.throws(function () { createDiagramFile(filePath, PAGE1_XML); }, /File already exists/);
-  assert.equal(readFileSync(filePath, "utf8"), MIXED_FILE);
-});
-
-test("a write that fails part-way leaves no file that blocks the retry",
-  { skip: process.platform === "win32" && "ulimit is POSIX" }, function ()
-{
-  const dir = mkdtempSync(join(tmpdir(), "drawio-create-"));
-  const filePath = join(dir, "big.drawio");
-  const cells = Array.from({ length: 200 }, function (_, i)
-  {
-    return `<mxCell id="c${i}" value="Box ${i}" vertex="1" parent="1">` +
-      '<mxGeometry x="0" y="0" width="80" height="40" as="geometry"/></mxCell>';
-  }).join("");
-  const big = `<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel>`;
-  const script = `import { createDiagramFile } from ${JSON.stringify(new URL("../src/pages.js", import.meta.url).href)};\n` +
-    `try { createDiagramFile(process.argv[1], ${JSON.stringify(big)}); console.log("written"); }\n` +
-    "catch (e) { console.log(e.code); }";
-
-  // A real partial write: the child may write no file over 4 KB (ulimit -f
-  // counts 1024-byte blocks), so the ~24 KB diagram fails with EFBIG after
-  // its first 4 KB, as on a full disk or a quota.
-  const child = spawnSync("/bin/sh", ["-c", 'ulimit -f 4; exec "$0" --input-type=module -e "$1" "$2"',
-    process.execPath, script, filePath], { encoding: "utf8" });
-
-  assert.equal(child.stdout.trim(), "EFBIG", child.stderr);
-  // Neither the file nor a temporary one is left, so the retry can write it.
-  assert.deepEqual(readdirSync(dir), []);
-  assert.deepEqual(createDiagramFile(filePath, big), { path: filePath, pages: 1 });
-  assert.equal(readPageXml(filePath, "0").xml, big);
-  assert.deepEqual(readdirSync(dir), ["big.drawio"]);
-});
-
-test("without hard links the file is still written whole, and never in place of one", function ()
-{
-  const dir = mkdtempSync(join(tmpdir(), "drawio-create-"));
-
-  // As on exFAT or a network share that has no hard links.
-  mock.method(fs, "linkSync", function ()
-  {
-    throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM", syscall: "link" });
-  });
-  syncBuiltinESMExports();
-
-  try
-  {
-    assert.deepEqual(createDiagramFile(join(dir, "a.drawio"), PAGE1_XML), { path: join(dir, "a.drawio"), pages: 1 });
-    assert.equal(readPageXml(join(dir, "a.drawio"), "0").xml, PAGE1_XML);
-    assert.equal(fs.linkSync.mock.callCount(), 1);
-
-    writeFileSync(join(dir, "b.drawio"), "keep me", "utf8");
-    assert.throws(function () { createDiagramFile(join(dir, "b.drawio"), PAGE1_XML); }, /File already exists/);
-    assert.equal(readFileSync(join(dir, "b.drawio"), "utf8"), "keep me");
-    // No temporary file is left either way.
-    assert.deepEqual(readdirSync(dir).sort(), ["a.drawio", "b.drawio"]);
-  }
-  finally
-  {
-    mock.restoreAll();
-    syncBuiltinESMExports();
-  }
-});
-
-test("createDiagramFile needs a .drawio path in a folder that exists", function ()
-{
-  const dir = mkdtempSync(join(tmpdir(), "drawio-create-"));
-
-  assert.throws(function () { createDiagramFile(join(dir, "pom.xml"), PAGE1_XML); }, /must end in \.drawio/);
-  assert.throws(function () { createDiagramFile(join(dir, "missing", "a.drawio"), PAGE1_XML); }, /Folder not found/);
-  assert.equal(existsSync(join(dir, "pom.xml")), false);
-  assert.equal(existsSync(join(dir, "missing")), false);
-  assert.doesNotThrow(function () { assertNewFilePath("Diagram.DRAWIO"); });
-});
-
-test("page saves reject malformed input and keep private originals recoverable", function(t)
-{
-  const path = makeFile("private.drawio", MIXED_FILE);
-  const dir = fs.realpathSync(join(path, ".."));
-  t.after(function() { fs.rmSync(dir, { recursive: true, force: true }); });
-  fs.chmodSync(path, 0o600);
   for (const page of [0, 1])
   {
     for (const bad of ["<mxGraphModel><root>", "<mxGraphModelExtra/>", "<mxGraphModel>&#0;</mxGraphModel>", "<mxGraphModel>\u0000</mxGraphModel>", "<mxGraphModel><a></b></mxGraphModel>"])
     {
-      assert.throws(() => writePageXml(path, page, bad));
-      assert.equal(readFileSync(path, "utf8"), MIXED_FILE);
+      assert.throws(() => replacePage(MIXED_FILE, page, bad));
     }
   }
-  writePageXml(path, 1, PAGE1_XML);
-  const backup = join(dir, ".private.drawio.bkp");
-  assert.equal(readFileSync(backup, "utf8"), MIXED_FILE);
-  assert.equal(fs.statSync(path).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(backup).mode & 0o777, 0o600);
 });

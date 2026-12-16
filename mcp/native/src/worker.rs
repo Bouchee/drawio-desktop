@@ -23,14 +23,10 @@ impl Worker {
             .env_clear()
             .env("DRAWIO_ELK_URL", resources.join("drawio-elk.min.js"))
             .env("DRAWIO_ROUTING_URL", resources.join("libavoid-routing.js"))
-            .env("DRAWIO_NATIVE_WORKER", "1")
-            .env("DRAWIO_TARGET", "tauri")
-            .env("DRAWIO_LIVE_EDITOR", "off")
             .env(
                 "DRAWIO_SHAPE_INDEX_URL",
                 resources.join("search-index.json"),
             )
-            .env("DRAWIO_ICON_SERVICE_URL", "off")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)

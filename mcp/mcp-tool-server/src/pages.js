@@ -1,7 +1,5 @@
-import { lstatSync, fchmodSync, fsyncSync, readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statSync, openSync, closeSync, linkSync } from "fs";
-import { basename, dirname, join, resolve } from "path";
-import { randomBytes } from "crypto";
-import pako from "pako";
+import { randomBytes } from "node:crypto";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 // The attributes of the opening tag may hold a `>` in a quoted value
 // (name="A > B" is valid XML), so the tag ends at the first `>` outside one.
@@ -11,16 +9,6 @@ const ATTR_RE = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*"([^"]*)"/g;
 // Cap on decompressed page size so a crafted deflate bomb in a local file
 // can't OOM the server process.
 const MAX_INFLATED_BYTES = 64 * 1024 * 1024;
-
-export function assertPagePath(filePath)
-{
-  const lower = String(filePath).toLowerCase();
-
-  if (!lower.endsWith(".drawio") && !lower.endsWith(".xml"))
-  {
-    throw new Error(`Only .drawio and .xml files are supported: ${filePath}`);
-  }
-}
 
 function parseAttrs(rawAttrs)
 {
@@ -82,34 +70,6 @@ export function isLikelyCompressed(body)
   return trimmed.length > 0 && !trimmed.startsWith("<");
 }
 
-function inflateRawCapped(input, maxBytes)
-{
-  const inflator = new pako.Inflate({ raw: true });
-  const chunks = [];
-  let total = 0;
-
-  inflator.onData = function (chunk)
-  {
-    total += chunk.length;
-
-    if (total > maxBytes)
-    {
-      throw new Error(`decompressed page exceeds the ${maxBytes} byte limit`);
-    }
-
-    chunks.push(Buffer.from(chunk));
-  };
-
-  inflator.push(input, true);
-
-  if (inflator.err)
-  {
-    throw new Error(inflator.msg || "invalid compressed data");
-  }
-
-  return Buffer.concat(chunks).toString("utf8");
-}
-
 export function decompressDiagram(body, maxBytes = MAX_INFLATED_BYTES)
 {
   const trimmed = body.trim();
@@ -121,11 +81,12 @@ export function decompressDiagram(body, maxBytes = MAX_INFLATED_BYTES)
 
   try
   {
-    const inflated = inflateRawCapped(Buffer.from(trimmed, "base64"), maxBytes);
+    const inflated = inflateRawSync(Buffer.from(trimmed, "base64"), { maxOutputLength: maxBytes }).toString("utf8");
     return decodeURIComponent(inflated);
   }
   catch (e)
   {
+    if (e.code === "ERR_BUFFER_TOO_LARGE") throw new Error(`decompressed page exceeds the ${maxBytes} byte limit`);
     throw new Error(`Failed to decompress page content: ${e.message}`);
   }
 }
@@ -133,8 +94,7 @@ export function decompressDiagram(body, maxBytes = MAX_INFLATED_BYTES)
 function compressDiagram(xml)
 {
   const encoded = encodeURIComponent(xml);
-  const compressed = pako.deflateRaw(encoded);
-  return Buffer.from(compressed).toString("base64");
+  return deflateRawSync(encoded).toString("base64");
 }
 
 export function findPage(diagrams, pageRef)
@@ -181,33 +141,6 @@ export function findPage(diagrams, pageRef)
   return matches[0];
 }
 
-// Compatibility path for the standalone JS entry point. The bundled host owns its writes.
-function replaceFile(path, data, mode, beforeCommit)
-{
-  const tmp = path + "." + randomBytes(12).toString("hex") + ".tmp";
-  const fd = openSync(tmp, "wx", 0o600);
-  try
-  {
-    writeFileSync(fd, data, "utf8");
-    fchmodSync(fd, mode);
-    fsyncSync(fd);
-    beforeCommit();
-    renameSync(tmp, path);
-  }
-  finally
-  {
-    closeSync(fd);
-    if (existsSync(tmp)) unlinkSync(tmp);
-  }
-}
-
-export function readPageXml(filePath, pageRef)
-{
-  assertPagePath(filePath);
-
-  return pageFromText(readFileSync(filePath, "utf8"), pageRef);
-}
-
 export function pageFromText(text, pageRef)
 {
   const diagrams = parseDiagrams(text);
@@ -215,29 +148,6 @@ export function pageFromText(text, pageRef)
   const xml = decompressDiagram(page.body);
 
   return { xml, index: page.index, id: page.attrs.id || null, name: page.attrs.name || null };
-}
-
-export function writePageXml(filePath, pageRef, newXml)
-{
-  assertPagePath(filePath);
-
-  const original = lstatSync(filePath, { bigint: true });
-  if (!original.isFile()) throw new Error("Expected a regular file");
-  const text = readFileSync(filePath, "utf8");
-  const { updated, ...meta } = replacePage(text, pageRef, newXml);
-  const backup = join(dirname(filePath), "." + basename(filePath) + ".bkp");
-  if (existsSync(backup) && !lstatSync(backup).isFile()) throw new Error("Invalid backup");
-  function check()
-  {
-    const now = lstatSync(filePath, { bigint: true });
-    if (now.ino !== original.ino || now.ctimeNs !== original.ctimeNs || readFileSync(filePath, "utf8") !== text)
-    {
-      throw new Error("File changed on disk. Read it again.");
-    }
-  }
-  replaceFile(backup, text, 0o600, check);
-  replaceFile(filePath, updated, Number(original.mode & 0o777n), check);
-  return meta;
 }
 
 export function replacePage(text, pageRef, newXml)
@@ -282,42 +192,6 @@ export function replacePage(text, pageRef, newXml)
   if (assertWellFormed(result) !== "mxfile") throw new Error("Expected an mxfile");
 
   return { updated: result, index: page.index, id: page.attrs.id || null, name: page.attrs.name || null, compressed };
-}
-
-// New files are native .drawio files only. The page tools still read and
-// change .xml files, which older draw.io versions saved, but a new .xml file
-// could be one another program reads (a pom.xml or web.xml that isn't there
-// yet).
-export function assertNewFilePath(filePath)
-{
-  if (!String(filePath).toLowerCase().endsWith(".drawio"))
-  {
-    throw new Error(`New diagram files must end in .drawio: ${filePath}`);
-  }
-}
-
-// Checked before the passes run, which can take seconds with a layout, so a
-// path that can't be written fails at once. createDiagramFile checks again
-// as it writes.
-export function assertCanCreate(filePath)
-{
-  assertNewFilePath(filePath);
-
-  const absolute = resolve(String(filePath));
-
-  if (existsSync(absolute))
-  {
-    throw new Error(`File already exists: ${absolute}. Choose another path, or change its pages with get_page and set_page.`);
-  }
-
-  const folder = dirname(absolute);
-
-  if (!existsSync(folder) || !statSync(folder).isDirectory())
-  {
-    throw new Error(`Folder not found: ${folder}`);
-  }
-
-  return absolute;
 }
 
 // A page id in the form draw.io gives new pages: 20 characters.
@@ -584,8 +458,6 @@ export function expandPages(xml)
         throw new Error(`${pageLabel(page)} is neither an <mxGraphModel> nor a compressed one: ${e.message}`);
       }
 
-      // pako inflates text that is no deflate data to nothing, without an
-      // error: such a page held text, not a diagram.
       if (inflated.trim() === "")
       {
         throw new Error(`${pageLabel(page)} is neither an <mxGraphModel> nor a compressed one`);
@@ -680,97 +552,4 @@ export function toDrawioFile(xml)
     `    ${trimmed}\n` +
     "  </diagram>\n" +
     "</mxfile>\n";
-}
-
-/**
- * Writes `text` to a file that must not exist yet, and removes it again when
- * the write fails part-way, so nothing incomplete stays at the path.
- */
-function writeNewFile(filePath, text)
-{
-  // Fails with EEXIST before anything is created.
-  const fd = openSync(filePath, "wx");
-  let open = true;
-
-  try
-  {
-    writeFileSync(fd, text, "utf8");
-    open = false;
-    closeSync(fd);
-  }
-  catch (e)
-  {
-    // Closed once only: a second close could hit a descriptor reused since.
-    if (open)
-    {
-      try { closeSync(fd); } catch (e2) { /* ignore */ }
-    }
-
-    try { unlinkSync(filePath); } catch (e2) { /* ignore */ }
-    throw e;
-  }
-}
-
-/**
- * Puts a new file at `absolute`, complete or not at all, and never in place
- * of a file. The text goes to a temporary file in the same folder, which is
- * then hard-linked to the path: link() fails with EEXIST when the path is
- * taken, and the path only ever shows the whole file, so a write that fails
- * part-way (a full disk, a quota) leaves nothing that would block the retry.
- * Where the file system has no hard links (FAT, exFAT, some network shares)
- * the file is created exclusively instead and removed if the write fails.
- */
-function createFileExclusive(absolute, text)
-{
-  const temp = join(dirname(absolute), `.${basename(absolute)}.${randomBytes(6).toString("hex")}.tmp`);
-
-  writeNewFile(temp, text);
-
-  try
-  {
-    linkSync(temp, absolute);
-  }
-  catch (e)
-  {
-    if (e.code === "EEXIST")
-    {
-      throw e;
-    }
-
-    writeNewFile(absolute, text);
-  }
-  finally
-  {
-    try { unlinkSync(temp); } catch (e) { /* ignore */ }
-  }
-}
-
-/**
- * Writes diagram XML to a new .drawio file. Never replaces a file: the write
- * itself fails when one appeared at the path since assertCanCreate. A write
- * that fails part-way leaves no file behind (createFileExclusive).
- *
- * @returns {{path: string, pages: number}} the absolute path and the number
- *   of pages in the file
- */
-export function createDiagramFile(filePath, xml)
-{
-  const absolute = assertCanCreate(filePath);
-  const text = toDrawioFile(xml);
-
-  try
-  {
-    createFileExclusive(absolute, text);
-  }
-  catch (e)
-  {
-    if (e.code === "EEXIST")
-    {
-      throw new Error(`File already exists: ${absolute}. Choose another path, or change its pages with get_page and set_page.`);
-    }
-
-    throw e;
-  }
-
-  return { path: absolute, pages: parseDiagrams(text).length };
 }

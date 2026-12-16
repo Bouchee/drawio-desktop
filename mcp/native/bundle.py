@@ -29,8 +29,6 @@ def fetch(name, url, sha):
 
 subprocess.run(["cargo", "build", "--manifest-path", native / "Cargo.toml", "--target-dir",
                 target, "--locked", "--release", "--target", "aarch64-apple-darwin"], check=True)
-subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=server, check=True)
-subprocess.run(["npm", "run", "copy-shared"], cwd=server, check=True)
 node = "node-v24.24.0-darwin-arm64"
 archive = fetch(node + ".tar.gz", f"https://nodejs.org/dist/v24.24.0/{node}.tar.gz",
                 "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14")
@@ -52,9 +50,9 @@ shutil.copy(native / "worker.mjs", out)
 shutil.copy(index, out)
 shutil.copy("mcp/LICENSE", out)
 shutil.copytree("mcp/shared", out / "shared")
-for folder in ["src", "vendor", "node_modules/pako"]:
+for folder in ["src", "vendor"]:
     shutil.copytree(server / folder, out / server.name / folder)
-shutil.copy(server / "package.json", out / server.name)
+shutil.copy("mcp/package.json", out)
 js = Path("drawio/src/main/webapp/js")
 shutil.copy(js / "elk/drawio-elk.min.js", out)
 shutil.copy(js / "libavoid-js/libavoid-routing.js", out)

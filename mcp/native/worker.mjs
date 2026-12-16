@@ -1,6 +1,6 @@
 // Only the host handles document paths. This process transforms snapshots.
 import { createInterface } from "node:readline";
-import { tools, executeTool, prepareXml } from "./mcp-tool-server/src/index.js";
+import { tools, references, search, prepareDiagram, prepareXml } from "./mcp-tool-server/src/index.js";
 import { expandPages, listPageMeta, pageFromText, replacePage, toDrawioFile } from "./mcp-tool-server/src/pages.js";
 
 function message(text)
@@ -20,7 +20,7 @@ async function run({ name, arguments: args = {}, document })
     {
       if (typeof args.content !== "string" || !args.content.trim()) throw new Error("Expected XML content");
       const notes = [];
-      const xml = await prepareXml(expandPages(args.content), args, notes, true);
+      const xml = await prepareXml(expandPages(args.content), args, notes);
       return { write: toDrawioFile(xml), notes };
     }
     case "get_page":
@@ -33,11 +33,21 @@ async function run({ name, arguments: args = {}, document })
       return { write: page.updated, page: page.index };
     }
     case "search_shapes":
+    {
+      const matches = await search(args.query, args.limit);
+      return message(matches.length ? JSON.stringify(matches, null, 2) : "No shapes found for query: " + args.query);
+    }
     case "get_drawio_reference":
+      if (!Object.hasOwn(references, args.format)) throw new Error('format must be "xml" or "mermaid"');
+      return message(references[args.format]);
     case "open_drawio_xml":
     case "open_drawio_mermaid":
     case "open_drawio_csv":
-      return executeTool({ name, arguments: args }, true);
+    {
+      const notes = [];
+      const diagram = await prepareDiagram(name.slice("open_drawio_".length), args, notes);
+      return { diagram, notes };
+    }
     default:
       throw new Error("Unsupported drawing operation");
   }

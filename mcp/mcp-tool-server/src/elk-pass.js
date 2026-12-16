@@ -21,9 +21,6 @@
 
 import { getElkBridge } from "./elk-engine.js";
 
-// shared/mx-model.js + shared/mx-xml.js, copied into src/ by copy-shared —
-// same local-copy-then-repo import as the other shared helpers, so an in-repo
-// run works without the copy. Memoized.
 let sharedPromise = null;
 
 function loadShared()
@@ -31,14 +28,8 @@ function loadShared()
   if (!sharedPromise)
   {
     sharedPromise = Promise.all([
-      import("./mx-model.js").catch(function()
-      {
-        return import("../../shared/mx-model.js");
-      }),
-      import("./mx-xml.js").catch(function()
-      {
-        return import("../../shared/mx-xml.js");
-      }),
+      import("../../shared/mx-model.js"),
+      import("../../shared/mx-xml.js"),
     ]).then(function(mods)
     {
       return { model: mods[0], xml: mods[1] };

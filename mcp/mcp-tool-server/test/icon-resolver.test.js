@@ -1,10 +1,7 @@
-import { test, after } from "node:test";
+import { test } from "node:test";
+import { prepareDiagram } from "../src/index.js";
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import pako from "pako";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { createIconResolver } from "../../shared/icon-resolver.js";
 import { ICON_TABLE, ICON_DATA } from "../../shared/icon-table.js";
 
@@ -499,40 +496,16 @@ test("a hundred names resolve in well under a second", function()
   assert.ok(Date.now() - start < 1000, (Date.now() - start) + " ms");
 });
 
-// open_drawio_xml resolves the names before it builds the link.
-const server = fileURLToPath(new URL("../src/index.js", import.meta.url));
-let client = null;
-
-after(async function()
+test("opening XML resolves icons and reports unknown names", async function()
 {
-  if (client != null)
-  {
-    await client.close();
-  }
-});
-
-test("open_drawio_xml opens the icon and notes a name it can't resolve", async function()
-{
-  client = new Client({ name: "icon-resolver-test", version: "0.0.0" });
-  await client.connect(new StdioClientTransport(
-  {
-    command: process.execPath,
-    args: [server],
-    env: Object.assign({}, process.env, { DRAWIO_BROWSER: "off" }),
-    stderr: "pipe",
-  }));
-
   const xml = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
     '<mxCell id="fn" value="Orders" style="icon=aws lambda;" vertex="1" parent="1">' +
     '<mxGeometry x="40" y="40" width="48" height="48" as="geometry"/></mxCell>' +
     '<mxCell id="x" value="?" style="icon=aws quantum flux;" vertex="1" parent="1">' +
     '<mxGeometry x="140" y="40" width="48" height="48" as="geometry"/></mxCell></root></mxGraphModel>';
-  const result = await client.callTool({ name: "open_drawio_xml", arguments: { content: xml } });
-  const text = result.content[0].text;
-  const hash = new URL(text.match(/https:\/\/\S+/)[0]).hash;
-  const opened = decodeURIComponent(pako.inflateRaw(Buffer.from(decodeURIComponent(hash.substring(2)), "base64"),
-    { to: "string" }));
-
+  const notes = [];
+  const opened = await prepareDiagram("xml", { content: xml }, notes);
+  const text = notes.join("\n");
   assert.match(opened, /<mxCell id="fn" value="Orders" style="[^"]*resIcon=mxgraph\.aws4\.lambda;[^"]*labelPerimeter=1/);
   assert.match(opened, /<mxCell id="x" value="\?" style="icon=aws quantum flux;"/);
   assert.match(text, /icon=aws quantum flux \(cell x\) matched no icon/);
