@@ -491,7 +491,7 @@ function generateDrawioUrl(data, type, options = {})
  * a layout that could not run into an error: the file would otherwise be
  * left at its path without the layout, where a retry can't write it again.
  */
-async function prepareXml(content, args, notes, saved)
+export async function prepareXml(content, args, notes, saved)
 {
   const shown = saved ? "is saved" : "opened";
 

@@ -1,7 +1,12 @@
 use rmcp::{model::*, service::RequestContext, ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
-use std::{env, io::Write, path::PathBuf, process::Stdio, time::Duration};
-use tokio::{io::AsyncWriteExt, process::Command, sync::Mutex, time::timeout};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, env, io::Write, path::PathBuf, process::Stdio};
+#[path = "../../../src-tauri/src/document.rs"]
+mod document;
+mod worker;
+use tokio::{process::Command, sync::Mutex};
+use worker::Worker;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -9,50 +14,96 @@ struct Host {
     bin: PathBuf,
     tools: Vec<Tool>,
     // The page tools read, modify, then replace a file. Serialize jobs per session.
-    jobs: Mutex<()>,
+    jobs: Mutex<Session>,
+}
+
+struct Session {
+    worker: Option<Worker>,
+    seen: HashMap<PathBuf, [u8; 32]>,
 }
 
 impl Host {
-    async fn worker(&self, request: Value) -> Result<Value> {
-        let resources = self
-            .bin
-            .parent()
-            .ok_or("missing Contents")?
-            .join("Resources/mcp");
-        let mut child = Command::new(self.bin.join("drawio-js"))
-            .arg(resources.join("worker.mjs"))
-            .env_clear()
-            .env("DRAWIO_ELK_URL", resources.join("drawio-elk.min.js"))
-            .env("DRAWIO_ROUTING_URL", resources.join("libavoid-routing.js"))
-            .env("DRAWIO_NATIVE_WORKER", "1")
-            .env("DRAWIO_TARGET", "tauri")
-            .env("DRAWIO_LIVE_EDITOR", "off")
-            .env(
-                "DRAWIO_SHAPE_INDEX_URL",
-                resources.join("search-index.json"),
-            )
-            .env("DRAWIO_ICON_SERVICE_URL", "off")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("missing worker input")?
-            .write_all(&serde_json::to_vec(&request)?)
-            .await?;
-        let output = timeout(Duration::from_secs(90), child.wait_with_output()).await??;
-        if !output.status.success() {
-            return Err(format!("Drawing worker exited with {}", output.status).into());
-        }
-        Ok(serde_json::from_slice(&output.stdout)?)
-    }
-
     async fn run(&self, request: CallToolRequestParams) -> Result<CallToolResult> {
-        let _guard = self.jobs.lock().await;
-        let mermaid = request.name == "open_drawio_mermaid";
-        let result = self.worker(serde_json::to_value(request)?).await?;
+        let mut session = self.jobs.lock().await;
+        let name = request.name.to_string();
+        let mermaid = name == "open_drawio_mermaid";
+        let mut job = serde_json::to_value(request)?;
+        let create = name == "create_drawio_file";
+        let mut file = None;
+        if matches!(
+            name.as_str(),
+            "list_pages" | "get_page" | "set_page" | "create_drawio_file"
+        ) {
+            let path = job["arguments"]["path"].take();
+            let path = std::path::absolute(path.as_str().ok_or("Missing file path")?)?;
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext != "drawio" && (create || ext != "xml") {
+                return Err("Unsupported diagram extension".into());
+            }
+            let path = path
+                .parent()
+                .ok_or("Missing parent")?
+                .canonicalize()?
+                .join(path.file_name().ok_or("Missing filename")?);
+            let baseline = if create {
+                if document::stamp(&path)?.is_some() {
+                    return Err("File already exists".into());
+                }
+                None
+            } else {
+                let bytes = document::snapshot(&path)?.1.ok_or("Missing diagram")?;
+                let hash: [u8; 32] = Sha256::digest(&bytes).into();
+                if name == "set_page" && session.seen.get(&path).is_some_and(|old| old != &hash) {
+                    return Err("File changed since last read. Read the page again.".into());
+                }
+                job["document"] = Value::String(std::str::from_utf8(&bytes)?.to_owned());
+                Some(bytes)
+            };
+            file = Some((path, baseline));
+        }
+        // Cancellation or a broken pipe drops the worker, so a stale reply cannot
+        // be consumed by the next caller. Never replay a failed request.
+        if let Some(worker) = &mut session.worker {
+            if worker.exited()? {
+                session.worker = None;
+            }
+        }
+        let mut worker = match session.worker.take() {
+            Some(w) => w,
+            None => Worker::start(&self.bin)?,
+        };
+        let result = worker.call(job).await?;
+        session.worker = Some(worker);
+        if result["isError"] == true {
+            return Ok(serde_json::from_value(result)?);
+        }
+        if let Some((path, baseline)) = file {
+            if create || name == "set_page" {
+                let bytes = result["write"]
+                    .as_str()
+                    .ok_or("Missing transformed diagram")?
+                    .as_bytes();
+                document::commit(&path, baseline.as_deref(), bytes, true)?;
+                session
+                    .seen
+                    .insert(path.clone(), Sha256::digest(bytes).into());
+                let mut text = if create {
+                    format!("Created {}", path.display())
+                } else {
+                    format!("Updated page {} in {}", result["page"], path.display())
+                };
+                append_notes(&mut text, &result);
+                return Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
+            }
+            if let Some(bytes) = baseline {
+                session.seen.insert(path, Sha256::digest(bytes).into());
+            }
+            return Ok(serde_json::from_value(result)?);
+        }
         let Some(data) = result["diagram"].as_str() else {
             return Ok(serde_json::from_value(result)?);
         };
@@ -85,16 +136,20 @@ impl Host {
         if mermaid {
             text.push_str("\nSave the imported diagram as .drawio before editing pages.");
         }
-        for note in result["notes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            text.push('\n');
-            text.push_str(note);
-        }
+        append_notes(&mut text, &result);
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+}
+
+fn append_notes(text: &mut String, result: &Value) {
+    for note in result["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        text.push('\n');
+        text.push_str(note);
     }
 }
 
@@ -131,15 +186,20 @@ impl ServerHandler for Host {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let mut host = Host {
-        bin: env::current_exe()?
-            .parent()
-            .ok_or("missing executable directory")?
-            .to_owned(),
-        tools: Vec::new(),
-        jobs: Mutex::new(()),
+    let bin = env::current_exe()?
+        .parent()
+        .ok_or("missing executable directory")?
+        .to_owned();
+    let mut worker = Worker::start(&bin)?;
+    let tools = serde_json::from_value(worker.call(Value::Null).await?)?;
+    let host = Host {
+        bin,
+        tools,
+        jobs: Mutex::new(Session {
+            worker: Some(worker),
+            seen: HashMap::new(),
+        }),
     };
-    host.tools = serde_json::from_value(host.worker(Value::Null).await?)?;
     host.serve(rmcp::transport::stdio())
         .await?
         .waiting()

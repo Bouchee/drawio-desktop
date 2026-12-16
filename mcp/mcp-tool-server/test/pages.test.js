@@ -343,3 +343,24 @@ test("createDiagramFile needs a .drawio path in a folder that exists", function 
   assert.equal(existsSync(join(dir, "missing")), false);
   assert.doesNotThrow(function () { assertNewFilePath("Diagram.DRAWIO"); });
 });
+
+test("page saves reject malformed input and keep private originals recoverable", function(t)
+{
+  const path = makeFile("private.drawio", MIXED_FILE);
+  const dir = fs.realpathSync(join(path, ".."));
+  t.after(function() { fs.rmSync(dir, { recursive: true, force: true }); });
+  fs.chmodSync(path, 0o600);
+  for (const page of [0, 1])
+  {
+    for (const bad of ["<mxGraphModel><root>", "<mxGraphModelExtra/>", "<mxGraphModel>&#0;</mxGraphModel>", "<mxGraphModel>\u0000</mxGraphModel>", "<mxGraphModel><a></b></mxGraphModel>"])
+    {
+      assert.throws(() => writePageXml(path, page, bad));
+      assert.equal(readFileSync(path, "utf8"), MIXED_FILE);
+    }
+  }
+  writePageXml(path, 1, PAGE1_XML);
+  const backup = join(dir, ".private.drawio.bkp");
+  assert.equal(readFileSync(backup, "utf8"), MIXED_FILE);
+  assert.equal(fs.statSync(path).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(backup).mode & 0o777, 0o600);
+});

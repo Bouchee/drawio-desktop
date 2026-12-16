@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statSync, openSync, closeSync, linkSync } from "fs";
+import { lstatSync, fchmodSync, fsyncSync, readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, statSync, openSync, closeSync, linkSync } from "fs";
 import { basename, dirname, join, resolve } from "path";
 import { randomBytes } from "crypto";
 import pako from "pako";
@@ -181,19 +181,23 @@ export function findPage(diagrams, pageRef)
   return matches[0];
 }
 
-function writeFileAtomic(filePath, data)
+// Compatibility path for the standalone JS entry point. The bundled host owns its writes.
+function replaceFile(path, data, mode, beforeCommit)
 {
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
-
+  const tmp = path + "." + randomBytes(12).toString("hex") + ".tmp";
+  const fd = openSync(tmp, "wx", 0o600);
   try
   {
-    writeFileSync(tmpPath, data, "utf8");
-    renameSync(tmpPath, filePath);
+    writeFileSync(fd, data, "utf8");
+    fchmodSync(fd, mode);
+    fsyncSync(fd);
+    beforeCommit();
+    renameSync(tmp, path);
   }
-  catch (e)
+  finally
   {
-    try { unlinkSync(tmpPath); } catch (e2) { /* ignore */ }
-    throw e;
+    closeSync(fd);
+    if (existsSync(tmp)) unlinkSync(tmp);
   }
 }
 
@@ -201,7 +205,11 @@ export function readPageXml(filePath, pageRef)
 {
   assertPagePath(filePath);
 
-  const text = readFileSync(filePath, "utf8");
+  return pageFromText(readFileSync(filePath, "utf8"), pageRef);
+}
+
+export function pageFromText(text, pageRef)
+{
   const diagrams = parseDiagrams(text);
   const page = findPage(diagrams, pageRef);
   const xml = decompressDiagram(page.body);
@@ -213,7 +221,27 @@ export function writePageXml(filePath, pageRef, newXml)
 {
   assertPagePath(filePath);
 
+  const original = lstatSync(filePath, { bigint: true });
+  if (!original.isFile()) throw new Error("Expected a regular file");
   const text = readFileSync(filePath, "utf8");
+  const { updated, ...meta } = replacePage(text, pageRef, newXml);
+  const backup = join(dirname(filePath), "." + basename(filePath) + ".bkp");
+  if (existsSync(backup) && !lstatSync(backup).isFile()) throw new Error("Invalid backup");
+  function check()
+  {
+    const now = lstatSync(filePath, { bigint: true });
+    if (now.ino !== original.ino || now.ctimeNs !== original.ctimeNs || readFileSync(filePath, "utf8") !== text)
+    {
+      throw new Error("File changed on disk. Read it again.");
+    }
+  }
+  replaceFile(backup, text, 0o600, check);
+  replaceFile(filePath, updated, Number(original.mode & 0o777n), check);
+  return meta;
+}
+
+export function replacePage(text, pageRef, newXml)
+{
   const diagrams = parseDiagrams(text);
   const page = findPage(diagrams, pageRef);
 
@@ -231,6 +259,10 @@ export function writePageXml(filePath, pageRef, newXml)
     throw new Error("set_page content must not contain <diagram> tags — pass the inner mxGraphModel XML of a single page");
   }
 
+  if (assertWellFormed(trimmedXml) !== "mxGraphModel")
+  {
+    throw new Error("Expected one mxGraphModel");
+  }
   const compressed = isLikelyCompressed(page.body);
   const newBody = compressed ? compressDiagram(trimmedXml) : trimmedXml;
 
@@ -247,9 +279,9 @@ export function writePageXml(filePath, pageRef, newXml)
   }
 
   const result = text.slice(0, page.start) + replacement + text.slice(page.end);
-  writeFileAtomic(filePath, result);
+  if (assertWellFormed(result) !== "mxfile") throw new Error("Expected an mxfile");
 
-  return { index: page.index, id: page.attrs.id || null, name: page.attrs.name || null, compressed };
+  return { updated: result, index: page.index, id: page.attrs.id || null, name: page.attrs.name || null, compressed };
 }
 
 // New files are native .drawio files only. The page tools still read and
@@ -311,6 +343,8 @@ const BAD_ENTITY_RE = /&(?!(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);)/;
  */
 function assertWellFormed(text)
 {
+  const illegal = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff\ud800-\udfff]/u.exec(text);
+  if (illegal) throw new Error("Invalid XML character at offset " + illegal.index);
   const stack = [];
   let root = null;
   let i = 0;
@@ -332,6 +366,12 @@ function assertWellFormed(text)
 
   function checkEntities(chunk, at)
   {
+    for (const ref of chunk.matchAll(/&#(x[0-9a-fA-F]+|[0-9]+);/g))
+    {
+      const cp = ref[1][0] === "x" ? parseInt(ref[1].slice(1), 16) : Number(ref[1]);
+      if ((cp < 32 && ![9, 10, 13].includes(cp)) || (cp >= 0xd800 && cp <= 0xdfff) ||
+          cp === 0xfffe || cp === 0xffff || cp > 0x10ffff) fail("invalid XML character reference", at + ref.index);
+    }
     const bad = BAD_ENTITY_RE.exec(chunk);
 
     if (bad != null)

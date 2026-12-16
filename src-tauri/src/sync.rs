@@ -1,13 +1,14 @@
 use super::{drafts, editor, open_editor, Entry, Files, Store};
+use crate::document::{backup_path, commit, snapshot, stamp, Version};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use std::time::UNIX_EPOCH;
 use std::{
-    fs,
-    io::{self, Write},
-    os::unix::fs::MetadataExt,
+    fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(test)]
+use std::{io::Write, time::SystemTime};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 pub(crate) struct Document {
@@ -18,44 +19,6 @@ pub(crate) struct Document {
     modified: u64,
     backup: bool,
     pub(crate) listed: bool,
-}
-
-#[derive(PartialEq)]
-struct Version {
-    modified: SystemTime,
-    inode: u64,
-    length: u64,
-    changed: (i64, i64),
-}
-fn version_of(meta: fs::Metadata) -> io::Result<Version> {
-    Ok(Version {
-        modified: meta.modified()?,
-        inode: meta.ino(),
-        length: meta.len(),
-        changed: (meta.ctime(), meta.ctime_nsec()),
-    })
-}
-
-fn stamp(path: &Path) -> io::Result<Option<Version>> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => version_of(meta).map(Some),
-        Ok(_) => Err(io::Error::other("Expected a regular file")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn snapshot(path: &Path) -> io::Result<(Option<Version>, Option<Vec<u8>>)> {
-    let version = stamp(path)?;
-    let bytes = if version.is_some() {
-        Some(fs::read(path)?)
-    } else {
-        None
-    };
-    if stamp(path)? != version {
-        return Err(io::Error::other("File changed while reading. Retry."));
-    }
-    Ok((version, bytes))
 }
 
 fn modified(version: &Option<Version>) -> u64 {
@@ -136,10 +99,7 @@ impl Files {
 
 impl Document {
     fn backup_path(&self) -> PathBuf {
-        let mut name = std::ffi::OsString::from(".");
-        name.push(self.path.file_name().unwrap());
-        name.push(".bkp");
-        self.path.with_file_name(name)
+        backup_path(&self.path)
     }
 
     fn changed(&mut self) -> io::Result<bool> {
@@ -158,43 +118,7 @@ impl Document {
         if self.backup {
             return Err(io::Error::other("Backup is read-only"));
         }
-        let dir = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(bytes)?;
-        // Capture the written inode before commit. A rename can change ctime,
-        // in which case changed() rechecks the bytes on its next poll.
-        let written = version_of(tmp.as_file().metadata()?)?;
-        let (version, contents) = snapshot(&self.path)?;
-        if contents != self.baseline {
-            return Err(io::Error::other(
-                "File changed on disk. Synchronize or use Save As.",
-            ));
-        }
-        if let Some(contents) = contents {
-            tmp.as_file()
-                .set_permissions(fs::metadata(&self.path)?.permissions())?;
-            tmp.as_file().sync_all()?;
-            if keep_backup {
-                let backup = self.backup_path();
-                stamp(&backup)?;
-                let mut previous = tempfile::NamedTempFile::new_in(dir)?;
-                previous.write_all(&contents)?;
-                previous.as_file().sync_all()?;
-                if stamp(&self.path)? != version {
-                    return Err(io::Error::other("File changed during backup. Use Save As."));
-                }
-                previous.persist(backup)?;
-            }
-            if stamp(&self.path)? != version {
-                return Err(io::Error::other(
-                    "File changed before replacement. Use Save As.",
-                ));
-            }
-            tmp.persist(&self.path)?;
-        } else {
-            tmp.as_file().sync_all()?;
-            tmp.persist_noclobber(&self.path)?;
-        }
+        let written = commit(&self.path, self.baseline.as_deref(), bytes, keep_backup)?;
         self.baseline = Some(bytes.to_owned());
         self.stamp = Some(written);
         self.modified = modified(&self.stamp);

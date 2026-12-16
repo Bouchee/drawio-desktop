@@ -1,7 +1,58 @@
-// A single isolated job. Only the Rust host speaks MCP or launches applications.
-import { tools, executeTool } from "./mcp-tool-server/src/index.js";
-import { readFileSync } from "node:fs";
+// Only the host handles document paths. This process transforms snapshots.
+import { createInterface } from "node:readline";
+import { tools, executeTool, prepareXml } from "./mcp-tool-server/src/index.js";
+import { expandPages, listPageMeta, pageFromText, replacePage, toDrawioFile } from "./mcp-tool-server/src/pages.js";
 
-const request = JSON.parse(readFileSync(0, "utf8"));
-const result = request === null ? tools : await executeTool(request, true);
-process.stdout.write(JSON.stringify(result));
+function message(text)
+{
+  return { content: [{ type: "text", text }] };
+}
+
+async function run({ name, arguments: args = {}, document })
+{
+  if ((name === "get_page" || name === "set_page") && args.page == null)
+  {
+    throw new Error("Missing page");
+  }
+  switch (name)
+  {
+    case "create_drawio_file":
+    {
+      if (typeof args.content !== "string" || !args.content.trim()) throw new Error("Expected XML content");
+      const notes = [];
+      const xml = await prepareXml(expandPages(args.content), args, notes, true);
+      return { write: toDrawioFile(xml), notes };
+    }
+    case "get_page":
+      return message(pageFromText(document, args.page).xml);
+    case "list_pages":
+      return message(JSON.stringify(listPageMeta(document), null, 2));
+    case "set_page":
+    {
+      const page = replacePage(document, args.page, args.content);
+      return { write: page.updated, page: page.index };
+    }
+    case "search_shapes":
+    case "get_drawio_reference":
+    case "open_drawio_xml":
+    case "open_drawio_mermaid":
+    case "open_drawio_csv":
+      return executeTool({ name, arguments: args }, true);
+    default:
+      throw new Error("Unsupported drawing operation");
+  }
+}
+
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity }))
+{
+  try
+  {
+    const request = JSON.parse(line);
+    const result = request === null ? tools : await run(request);
+    process.stdout.write(JSON.stringify(result) + "\n");
+  }
+  catch (error)
+  {
+    process.stdout.write(JSON.stringify({ ...message(error.message), isError: true }) + "\n");
+  }
+}

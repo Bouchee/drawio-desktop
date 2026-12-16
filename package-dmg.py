@@ -17,7 +17,7 @@ name = config["productName"]
 app = Path("src-tauri/target/aarch64-apple-darwin/release/bundle/macos") / f"{name}.app"
 release = Path("release")
 release.mkdir(exist_ok=True)
-filename = f"drawio-tauri-{config['version']}-mcp-macos-arm64.dmg"
+filename = f"drawio-tauri-{config['version']}-mcp-preview.2-macos-arm64.dmg"
 subprocess.run([sys.executable, "mcp/native/bundle.py", app], check=True)
 subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
 

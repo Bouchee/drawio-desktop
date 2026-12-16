@@ -1,3 +1,4 @@
+mod document;
 mod cli;
 use clap::Parser;
 mod draft;

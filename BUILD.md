@@ -22,8 +22,8 @@ and fetch the matching editor before proceeding to **Build and run**.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-tar -xzf drawio-tauri-32.8.8-mcp-preview.1-source.tar.gz
-cd drawio-tauri-32.8.8-mcp-preview.1
+tar -xzf drawio-tauri-32.8.8-mcp-preview.2-source.tar.gz
+cd drawio-tauri-32.8.8-mcp-preview.2
 git clone --depth 1 --branch v32.8.8 https://github.com/jgraph/drawio.git drawio
 test "$(git -C drawio rev-parse HEAD)" = 2b09b3e228467cb4b74c2318ad364d5542ec76fb
 ```
@@ -85,8 +85,8 @@ To package an existing release build again, run `npm run postbuild`.
 
 ```sh
 cd release
-shasum -a 256 -c drawio-tauri-32.8.8-mcp-macos-arm64.dmg.sha256
-open drawio-tauri-32.8.8-mcp-macos-arm64.dmg
+shasum -a 256 -c drawio-tauri-32.8.8-mcp-preview.2-macos-arm64.dmg.sha256
+open drawio-tauri-32.8.8-mcp-preview.2-macos-arm64.dmg
 cd ..
 ```
 

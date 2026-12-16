@@ -5,8 +5,9 @@ This directory contains the stdio tool server and shared modules from
 with the macOS adapter from Bouchee/drawio-mcp ee325e5. See LICENSE.
 The packaged server runs over stdio. The Rust host uses rmcp to negotiate the
 protocol, expose tools, serialize requests and open generated files with its
-containing app. The private Node.js worker runs the upstream JavaScript
-processors, including page I/O and repair. It loads ELK, libavoid and the
+containing app. The Rust host shares snapshot, locking, backup and atomic commit code
+with the desktop editor. A session reuses one private Node.js worker for
+in-memory page transformations and upstream drawing algorithms. It loads ELK, libavoid and the
 shape index locally. Remote icon lookup is disabled. The browser-only live
 selection extension is excluded. No system Node.js installation is required.
 
@@ -40,7 +41,9 @@ Only configure the service in trusted clients.
 
 Run `npm run build` at the repository root to package the complete app.
 Test the installed bundle with `python3 mcp/native/smoke.py "/Applications/draw.io Tauri.app"`.
-The optional `--open` flag opens three temporary examples in the GUI.
+The optional `--open` flag opens three temporary examples and checks their
+exported SVG geometry and text. Add `--restart` to stop the test worker and
+verify that the same host starts a new one.
 Use the following commands to test or start the legacy JavaScript server.
 
 ```sh

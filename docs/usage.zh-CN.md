@@ -64,3 +64,5 @@ magpie library mcp here drawio "/Applications/draw.io Tauri.app/Contents/MacOS/d
 ```
 
 服务提供 XML、CSV、Mermaid 打开，图纸创建，页面列出、读取、替换，图形搜索和参考资料查询。打开工具生成的文件保存在 `~/Drawio MCP`。Mermaid 导入后请另存为 .drawio 再使用页面工具。服务可读写本机图纸，请只授权给可信客户端。
+
+MCP 0.2.0 在同一次连接内复用绘图进程。修改页面前先用 get_page 读取目标页。文件自上次读取后如有变化，请重新读取并核对内容后再修改。保存时在同一目录保留上一版，文件名为 `.原文件名.bkp`。备份只保留一份。MCP 只能读取磁盘内容，无法看到编辑器里尚未保存的改动。切换图纸或重连后请重新读取。
