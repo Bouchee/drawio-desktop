@@ -88,6 +88,8 @@ if(window.cliProfile) window.cliProfile.bootstrap=Date.now();
 mxscript('js/PreConfig.js', function() {
     mxscript('js/app.min.js', function() {
         if (!window.desktopCli) {
+            Graph.zoomWheel = true;
+            Graph.prototype.isTrackpadWheelEvent = () => window.desktopPrecise === true;
             Editor.fusionThemeOffered = true;
             Editor.isSettingsEnabled = () => true;
             App.initPluginCallback();

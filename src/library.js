@@ -74,7 +74,8 @@ window.installLibraries = (ui,handle) => {
         noReload = false
       }
       file.setData(xml)
-      file.setModified(false)
+      // The sidebar stays editable while the native writer is pending.
+      file.setModified(ui.createLibraryDataFromImages(images) !== xml)
       if (!noSpin) ui.hideDialog(true)
       if (!noReload) ui.libraryLoaded(file,images)
     } catch (e) {

@@ -95,6 +95,7 @@ try {
     const closed=spawnSync('src-tauri/target/smoke/drawio-tauri',[discard],{encoding:'utf8',timeout:25000})
     console.log(closed.stderr)
     assert.equal(closed.status,0)
+    assert.match(closed.stderr,/PASS close resumes autosave/)
     assert.match(closed.stderr,/PASS delayed discard/)
     assert.match(closed.stderr,/PASS discard without save/)
     assert.deepEqual(readFileSync(discard),original)
@@ -275,7 +276,7 @@ function test(testExports,testMenu,testSync,testLibrary) {
         ui.actions.get('configuration').funct()
         const controls = [...document.querySelectorAll('.geDialog div')].find(el=>el.configControls).configControls
         controls.jsonTab.click()
-        controls.textarea.value = '{"defaultEdgeLength":137}'
+        controls.textarea.value = '{"defaultEdgeLength":137,"zoomWheel":false}'
         controls.textarea.dispatchEvent(new Event('input'))
         ui.alert = () => {}
         controls.apply.click()
@@ -286,7 +287,7 @@ function test(testExports,testMenu,testSync,testLibrary) {
       }
       if (f?.fileHandle?.name === 'config-read.drawio') {
         await invoke("report",{message:JSON.stringify({stored:localStorage.getItem(Editor.configurationKey),edge:graph.defaultEdgeLength,prototype:Graph.prototype.defaultEdgeLength})})
-        if (graph.defaultEdgeLength === 137) await invoke('report',{message:'PASS config read'})
+        if (graph.defaultEdgeLength === 137 && Graph.zoomWheel === false) await invoke('report',{message:'PASS config read'})
         localStorage.removeItem(Editor.configurationKey)
         return invoke('close_editor')
       }
@@ -391,6 +392,21 @@ function test(testExports,testMenu,testSync,testLibrary) {
       if(f?.fileHandle?.name==='放弃.drawio'){
         ui.editor.autosave=true
         graph.insertVertex(parent,null,'discard me',40,40,140,70)
+        const error = ui.handleError, saveFile = ui.saveFile
+        let failed = false
+        ui.handleError = e => { failed = e.message.includes('clear failed') }
+        window.testChoice='discard'
+        window.failClear=true
+        await window.desktopClose(true)
+        window.failClear=false
+        ui.handleError=error
+        if (!failed || f.autosaveThread == null) throw Error('autosave stopped after failed discard')
+        window.testChoice='save'
+        ui.saveFile=async()=>false
+        await window.desktopClose(true)
+        ui.saveFile=saveFile
+        if (f.autosaveThread == null || !f.isModified()) throw Error('autosave stopped after cancelled save')
+        await invoke('report',{message:'PASS close resumes autosave'})
         window.testChoice=new Promise(resolve=>setTimeout(async()=>{
           await invoke('report',{message:f.isModified()?'PASS delayed discard':'FAIL saved during prompt'})
           resolve('discard')
@@ -493,7 +509,24 @@ function test(testExports,testMenu,testSync,testLibrary) {
       const g=ui.editor.graph
       if(g.getChildVertices(g.getDefaultParent()).some(c=>c.value==='Tauri 中文')) {
         if(g.getChildVertices(g.getDefaultParent()).length===2) {
-          await invoke('report',{message:'PASS reopened'})
+          const rect=g.container.getBoundingClientRect()
+          const clientX=rect.left+rect.width/2, clientY=rect.top+rect.height/2
+          const canvas=document.elementFromPoint(clientX,clientY)
+          const wheel=async (target,deltaY,altKey=false)=>{
+            target.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX,clientY,deltaY,altKey}))
+            await new Promise(resolve=>setTimeout(resolve,700))
+            return g.view.scale
+          }
+          const scale=g.view.scale
+          if (await wheel(canvas,-40)<=scale || Math.abs(await wheel(canvas,40)-scale)>0.001)
+            throw Error('plain wheel did not zoom in and out')
+          window.desktopPrecise=true
+          const top=g.container.scrollTop
+          if (await wheel(canvas,-12)!==scale || g.container.scrollTop===top) throw Error('trackpad did not pan')
+          window.desktopPrecise=false
+          if (await wheel(canvas,12,true)!==scale || await wheel(ui.sidebar.container,-40)!==scale)
+            throw Error('Alt or sidebar wheel zoomed')
+          await invoke('report',{message:'PASS reopened and canvas wheel zoom, trackpad, Alt, sidebar'})
         } else if(g.getChildVertices(g.getDefaultParent()).length===3) {
           ui.showError = async title => {
             if (!title.includes('磁盘')) return

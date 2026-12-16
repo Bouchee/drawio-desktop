@@ -27,14 +27,18 @@ struct Version {
     length: u64,
     changed: (i64, i64),
 }
+fn version_of(meta: fs::Metadata) -> io::Result<Version> {
+    Ok(Version {
+        modified: meta.modified()?,
+        inode: meta.ino(),
+        length: meta.len(),
+        changed: (meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
 fn stamp(path: &Path) -> io::Result<Option<Version>> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(Some(Version {
-            modified: meta.modified()?,
-            inode: meta.ino(),
-            length: meta.len(),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-        })),
+        Ok(meta) if meta.is_file() => version_of(meta).map(Some),
         Ok(_) => Err(io::Error::other("Expected a regular file")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -157,6 +161,9 @@ impl Document {
         let dir = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(bytes)?;
+        // Capture the written inode before commit. A rename can change ctime,
+        // in which case changed() rechecks the bytes on its next poll.
+        let written = version_of(tmp.as_file().metadata()?)?;
         let (version, contents) = snapshot(&self.path)?;
         if contents != self.baseline {
             return Err(io::Error::other(
@@ -189,7 +196,7 @@ impl Document {
             tmp.persist_noclobber(&self.path)?;
         }
         self.baseline = Some(bytes.to_owned());
-        self.stamp = stamp(&self.path)?;
+        self.stamp = Some(written);
         self.modified = modified(&self.stamp);
         Ok(())
     }
@@ -357,6 +364,26 @@ mod tests {
         assert!(next.id > 16);
         assert!(files.document(1).is_err());
         assert!(files.document(active.id).is_ok());
+    }
+
+    #[test]
+    fn committed_version_tracks_the_written_file() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("saved.drawio");
+        let mut files = Files::default();
+        let id = files.register(path.clone()).unwrap().id;
+        let doc = files.document(id).unwrap();
+        doc.save(b"first", false)?;
+        assert_eq!(doc.modified, modified(&stamp(&path)?));
+        assert!(!doc.changed()?);
+        doc.save(b"second", true)?;
+        fs::remove_file(&path)?;
+        assert!(doc.changed()?);
+        fs::write(&path, b"external")?;
+        assert!(doc.changed()?);
+        assert!(doc.save(b"stale", false).is_err());
+        assert_eq!(fs::read(path)?, b"external");
+        Ok(())
     }
 
     #[test]

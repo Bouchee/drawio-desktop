@@ -217,6 +217,7 @@
     window.desktopClose = async (keepWindow = false) => {
       if (closing || savePending()) return
       closing = true
+      let paused
       try {
         ui.editor.graph.stopEditing(false)
         const file = ui.getCurrentFile()
@@ -230,7 +231,11 @@
             if (EditorUi.draftSaveDelay > 0) await drafts.tick()
             return
           }
-          if (!keepWindow) return invoke('close_editor')
+          if (!keepWindow) {
+            await invoke('close_editor')
+            paused = null
+            return
+          }
           const blank = new LocalFile(ui,ui.emptyDiagramXml,null,true)
           // DrawioFile.close autosaves a modified file when fileLoaded replaces it.
           if (discard) file.setModified(false)
@@ -240,17 +245,11 @@
         const modified = file?.isModified()
         if (modified) {
           // An outstanding autosave must not commit changes while the user considers Discard.
-          const resume = file.autosaveThread != null
+          if (file.autosaveThread != null) paused = file
           file.clearAutosave()
-          let choice
-          try {
-            const title = file.getTitle() || 'Diagram.drawio'
-            if (EditorUi.draftSaveDelay > 0) await drafts.checkpoint(file)
-            choice = await invoke('close_choice',{title})
-          } finally {
-            if (resume && choice !== 'save' && choice !== 'discard' &&
-                file === ui.getCurrentFile() && file.isModified()) file.fileChanged(false)
-          }
+          const title = file.getTitle() || 'Diagram.drawio'
+          if (EditorUi.draftSaveDelay > 0) await drafts.checkpoint(file)
+          const choice = await invoke('close_choice',{title})
           if (file !== ui.getCurrentFile()) return
           if (choice === 'save') {
             if (!await ui.saveFile(false)) return
@@ -261,7 +260,13 @@
         await drafts.clear()
         await finish(modified)
       } catch (e) { ui.handleError({message:String(e)}) }
-      finally { closing = false }
+      finally {
+        closing = false
+        if (paused && paused === ui.getCurrentFile() && paused.isModified() &&
+            !paused.savingFile && paused.autosaveThread == null && paused.isAutosave()) {
+          paused.fileChanged(false)
+        }
+      }
     }
     window.installExports(ui)
     window.installMenu(ui)

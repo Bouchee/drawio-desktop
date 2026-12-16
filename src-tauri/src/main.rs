@@ -243,6 +243,7 @@ fn main() {
         .manage(mac::Launch::from_args(&args))
         .manage(Store::default())
         .setup(move |app| {
+            mac::install_wheel_monitor(app.handle().clone());
             for path in args.inputs.into_iter().filter(|p| p.is_file()) {
                 if let Err(e) = open_editor(app.handle(), Some(path), None) {
                     eprintln!("{e}")
