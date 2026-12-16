@@ -76,6 +76,10 @@ export async function testExports(ui, invoke) {
     graph.setNoteForCell(second, '中文便签')
     graph.setSelectionCell(second)
     await ui.actions.get('print').funct()
+    check(document.querySelectorAll('#desktop-print img').length === 2, 'print pages')
+    ui.hideDialog()
+    for (let i=0; i<100 && document.querySelector('.desktop-preview'); i++) await new Promise(resolve=>setTimeout(resolve,20))
+    await ui.actions.get('preview').funct()
     if (error) throw error
     const images = document.querySelectorAll('#desktop-print img')
     check(images.length === 2 && images[0].src !== images[1].src, 'print preview pages')

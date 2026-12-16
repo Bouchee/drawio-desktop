@@ -33,10 +33,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .separator()
         .item(&action("save", "保存", "Cmd+S")?)
         .item(&action("saveAs", "另存为…", "Cmd+Shift+S")?)
+        .text("makeCopy", "创建图纸副本")
         .separator()
         .text("exportPng", "导出 PNG…")
         .text("exportSvg", "导出 SVG…")
         .text("exportPdf", "导出 PDF…")
+        .text("preview", "预览…")
         .item(&action("print", "打印…", "Cmd+P")?)
         .build()?;
     let edit = SubmenuBuilder::with_id(app, "editing", "编辑")

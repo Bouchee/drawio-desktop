@@ -30,6 +30,7 @@ struct Files {
     docs: HashMap<usize, Document>,
     next_id: usize,
     pending: Option<Entry>,
+    copy: Option<Snapshot>,
     draft: Option<Draft>,
     ready: bool,
 }
@@ -96,18 +97,23 @@ async fn pick(
         .map(|file| editor(&mut store.lock().unwrap(), &window)?.register(file.path().to_owned()))
         .transpose()
 }
+#[derive(Serialize)]
+struct Startup {
+    entry: Option<Entry>,
+    draft: Option<Snapshot>,
+    copy: Option<Snapshot>,
+}
+
 #[tauri::command]
-fn ready(
-    window: WebviewWindow,
-    store: State<Store>,
-) -> Result<(Option<Entry>, Option<Snapshot>), String> {
+fn ready(window: WebviewWindow, store: State<Store>) -> Result<Startup, String> {
     let mut map = store.lock().unwrap();
     let files = editor(&mut map, &window)?;
     files.ready = true;
-    Ok((
-        files.pending.take(),
-        Draft::load(&mut files.draft).map_err(|e| e.to_string())?,
-    ))
+    Ok(Startup {
+        entry: files.pending.take(),
+        draft: Draft::load(&mut files.draft).map_err(|e| e.to_string())?,
+        copy: files.copy.take(),
+    })
 }
 #[tauri::command]
 fn snapshot(
@@ -169,19 +175,23 @@ fn open_editor(
     path: Option<PathBuf>,
     draft: Option<Draft>,
 ) -> Result<(), String> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let mut config = app.config().app.windows[0].clone();
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    if n > 0 {
-        config.label = format!("editor-{n}");
-    }
     let mut files = Files {
         draft,
         ..Default::default()
     };
     if let Some(path) = path {
         files.pending = Some(files.register(path)?);
+    }
+    build_editor(app, files)
+}
+
+fn build_editor(app: &tauri::AppHandle, files: Files) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut config = app.config().app.windows[0].clone();
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    if n > 0 {
+        config.label = format!("editor-{n}");
     }
     app.state::<Store>()
         .lock()
@@ -194,8 +204,14 @@ fn open_editor(
     Ok(())
 }
 #[tauri::command]
-async fn new_window(app: tauri::AppHandle) -> Result<(), String> {
-    open_editor(&app, None, None)
+async fn new_window(app: tauri::AppHandle, copy: Option<Snapshot>) -> Result<(), String> {
+    build_editor(
+        &app,
+        Files {
+            copy,
+            ..Default::default()
+        },
+    )
 }
 #[tauri::command]
 async fn open_window(window: WebviewWindow) -> Result<(), String> {

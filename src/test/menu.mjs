@@ -52,6 +52,7 @@ export async function testMenu(ui, invoke) {
   window.desktopMenu('selectAll')
   check(field.selectionStart === 0 && field.selectionEnd === field.value.length, 'text selection')
   check(!send('copy', data), 'leave native text editing alone')
+  check(!send('paste', data), 'leave paste in focused input alone')
   field.remove()
   graph.container.focus()
   check(graph.getChildVertices(layer).length === 0, 'expected a blank test diagram')

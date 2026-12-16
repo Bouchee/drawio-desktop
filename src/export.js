@@ -365,5 +365,5 @@ window.installExports = ui => {
   }
 
   ui.actions.get('exportPdf').funct = () => preview(true).catch(fail)
-  ui.actions.get('print').funct = () => preview(false).catch(fail)
+  for (const id of ['print','preview']) ui.actions.get(id).funct = () => preview(false).catch(fail)
 }

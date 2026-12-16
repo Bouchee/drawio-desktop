@@ -6,6 +6,14 @@ window.installMenu = ui => {
     return graph.isEditing() || (el && el !== ui.clipboardElt && el !== ui.typingShim && ui.isTextInputElement(el))
   }
   const openWindow = command => invoke(command).catch(error => ui.handleError({message: String(error)}))
+  // WebKit blocks window.open. Send only the document data, never the source handle.
+  ui.actions.get('makeCopy').funct = () => {
+    const file = ui.getCurrentFile()
+    if (!file) return
+    graph.stopEditing(false)
+    const copy = {title:ui.getCopyFilename(file),xml:ui.getFileData(true)}
+    return invoke('new_window',{copy}).catch(error => ui.handleError({message:String(error)}))
+  }
   const newDiagram = ui.actions.get('new').funct
   ui.actions.get('new').funct = () => ui.getCurrentFile() ? openWindow('new_window') : newDiagram()
   ui.actions.get('open').funct = () => openWindow('open_window')
@@ -56,12 +64,12 @@ window.installMenu = ui => {
   menus.put('file',new Menu((menu,parent) => {
     menus.addMenuItems(menu,['new','open'],parent)
     menus.addSubmenu('openRecent',menu,parent)
-    menus.addMenuItems(menu,['-','synchronize','-','save','saveAs','-','import'],parent)
+    menus.addMenuItems(menu,['-','synchronize','-','save','saveAs','makeCopy','-','import'],parent)
     menus.addLastExportItem?.(menu,parent)
     menus.addSubmenu('exportAs',menu,parent)
     menus.addSubmenu('embed',menu,parent)
     menus.addMenuItems(menu,['presentationMode','-','newLibrary','openLibrary','-','properties',
-      'pageSetup','print','-','close','-','exit'],parent)
+      'pageSetup','preview','print','-','close','-','exit'],parent)
   }))
   const exportMenu = menus.get('exportAs')
   const populateExport = exportMenu.funct

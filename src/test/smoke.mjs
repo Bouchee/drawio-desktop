@@ -32,12 +32,16 @@ try {
       assert.match(result.stderr,pattern)
       return result.stderr
     }
+    checkLibraries(dir,checkRun)
     for (const step of ['write','read','preferences','restart']) {
       const path = dir+'/config-'+step+'.drawio'
       writeFileSync(path,readFileSync(file))
       checkRun([path],new RegExp('PASS config '+step))
     }
-    checkLibraries(dir,checkRun)
+    const copySource = dir+'/copy-source.drawio'
+    writeFileSync(copySource,readFileSync(file))
+    checkRun([copySource],/PASS independent copy/)
+    assert.deepEqual(readFileSync(copySource),readFileSync(file))
     const launch = dir+'/启动布局.drawio'
     const input = readFileSync(file,'utf8').replace('</root>',
       '<mxCell id="a" vertex="1" parent="1"><mxGeometry width="80" height="40" as="geometry"/></mxCell>'+
@@ -159,8 +163,25 @@ function test(testExports,testMenu,testSync,testLibrary) {
       await invoke('report',{message:'stage '+window.__TAURI__.webviewWindow.getCurrentWebviewWindow().label+' '+f?.getTitle()})
       const graph=ui.editor.graph
       const parent=graph.getDefaultParent()
+      if (f?.fileHandle?.name === 'copy-source.drawio') {
+        ui.editor.autosave=false
+        graph.insertVertex(parent,null,'copy fixture',20,20,100,40)
+        await ui.actions.get('makeCopy').funct()
+        if (ui.getCurrentFile() !== f || !f.isModified()) throw Error('copy changed source')
+        return invoke('close_editor')
+      }
+      if (!f?.fileHandle && f?.getTitle()?.includes('copy-source') && f.isModified() &&
+          graph.getChildVertices(parent).some(cell=>cell.value==='copy fixture')) {
+        await invoke('report',{message:'PASS independent copy'})
+        return invoke('close_editor')
+      }
       if (f?.fileHandle?.name === 'config-preferences.drawio') {
         ui.alert = () => {}
+        for (const format of ['png','jpeg','webp','svg']) {
+          if (!ui.isExportPresetsEnabled(format)) throw Error('missing presets '+format)
+          ui.setExportPresets(format,[{name:'test preset',values:{zoom:125,border:7}}])
+        }
+        if (ui.isExportPresetsEnabled('html')) throw Error('unexpected HTML presets')
         if (ui.editor.autosave !== false) throw Error('fresh desktop autosave')
         ui.actions.get('autosave').funct()
         ui.actions.get('autoBkp').funct()
@@ -182,14 +203,27 @@ function test(testExports,testMenu,testSync,testLibrary) {
         select.closest('.geDialog').querySelector('.gePrimaryBtn').click()
         await new Promise(resolve=>setTimeout(resolve,350))
         plugins.querySelector('.gePrimaryBtn').click()
+        // Wait for the preference dialog to finish closing before terminating WebKit.
+        for (let i=0; i<50 && document.querySelector('.geDialog'); i++) await new Promise(resolve=>setTimeout(resolve,50))
+        await new Promise(resolve=>setTimeout(resolve,750))
         await invoke('report',{message:'settings '+JSON.stringify([mxSettings.getPlugins(),EditorUi.draftSaveDelay])})
         if (mxSettings.getPlugins().includes(App.pluginRegistry.anon) && EditorUi.draftSaveDelay === 7000)
           await invoke('report',{message:'PASS config preferences'})
         return invoke('close_editor')
       }
       if (f?.fileHandle?.name === 'config-restart.drawio') {
+        for (const format of ['png','jpeg','webp','svg']) {
+          const [preset] = ui.getExportPresets(format)
+          if (preset?.name !== 'test preset' || preset.values.zoom !== 125 || preset.values.border !== 7) throw Error('lost preset '+format)
+          ui.setExportPresets(format,[])
+        }
+        await invoke('report',{message:'PASS export presets restart'})
+        await invoke('report',{message:'restored '+JSON.stringify([ui.editor.autosave,mxSettings.getPlugins(),Object.keys(App.pluginsLoaded)])})
         if (ui.editor.autosave !== true) throw Error('autosave preference lost')
         ui.actions.get('autosave').funct()
+        // WebKit loads enabled plugin scripts asynchronously after desktopReady.
+        const deadline = Date.now() + 8000
+        while (!ui.actions.get('anonymizeCurrentPage') && Date.now() < deadline) await new Promise(resolve=>setTimeout(resolve,200))
         const values = [!!ui.actions.get('anonymizeCurrentPage'),EditorUi.draftSaveDelay,
           ui.actions.get('autoBkp').isSelected(),urlParams.isGoogleFontsEnabled]
         await invoke('report',{message:'restart '+JSON.stringify(values)})
@@ -200,6 +234,7 @@ function test(testExports,testMenu,testSync,testLibrary) {
         mxSettings.save()
         localStorage.removeItem('desktop.googleFonts')
         localStorage.removeItem('desktop.backup')
+        await new Promise(resolve=>setTimeout(resolve,750))
         return invoke('close_editor')
       }
       if (f?.fileHandle?.name === 'config-write.drawio') {
@@ -212,11 +247,15 @@ function test(testExports,testMenu,testSync,testLibrary) {
           return invoke('close_editor')
         }
         await invoke('report',{message:'PASS document path'})
-        ui.hideDialog()
-        await new Promise(resolve=>setTimeout(resolve,300))
+        const closeDialog = async () => {
+          ui.hideDialog()
+          for (let i=0; i<100 && document.querySelector('.geDialog'); i++) await new Promise(resolve=>setTimeout(resolve,20))
+          if (document.querySelector('.geDialog')) throw Error('dialog did not close')
+        }
+        await closeDialog()
         ui.actions.get('simpleSettings').funct()
         const visible = document.querySelector('.geDialog').innerText.includes(mxResources.get('configuration'))
-        ui.hideDialog()
+        await closeDialog()
         ui.actions.get('configuration').funct()
         const controls = [...document.querySelectorAll('.geDialog div')].find(el=>el.configControls).configControls
         controls.jsonTab.click()

@@ -91,16 +91,24 @@
     const drafts = window.createDrafts(ui, payload => invoke('snapshot',payload))
     let closing = false
     let draftTimer
+    // WebKit can suspend timers when another editor covers this window.
+    const tick = () => {
+      if (!closing && EditorUi.draftSaveDelay > 0) drafts.tick()
+    }
+    window.addEventListener('blur',tick)
+    document.addEventListener('visibilitychange',() => { if (document.hidden) tick() })
     ui.scheduleDrafts = () => {
       clearInterval(draftTimer)
       const seconds = mxSettings.getDraftSaveDelay() ?? 5
       EditorUi.draftSaveDelay = seconds * 1000
-      if (seconds > 0) draftTimer = setInterval(() => { if (!closing) drafts.tick() }, EditorUi.draftSaveDelay)
+      if (seconds > 0) draftTimer = setInterval(tick, EditorUi.draftSaveDelay)
     }
     ui.scheduleDrafts()
     window.addEventListener('storage', event => {
       if (event.key === mxSettings.key && event.newValue) {
-        mxSettings.setDraftSaveDelay(JSON.parse(event.newValue).draftSaveDelay)
+        const seconds = JSON.parse(event.newValue).draftSaveDelay ?? 5
+        if (seconds * 1000 === EditorUi.draftSaveDelay) return
+        mxSettings.setDraftSaveDelay(seconds)
         ui.scheduleDrafts()
       }
     })
@@ -274,7 +282,14 @@
     window.installUrlImport(ui,asUrl)
     window.installSync(ui,handle)
     window.installLibraries(ui,handle)
-    invoke('ready').then(async ([entry, draft]) => {
+    invoke('ready').then(async ({entry, draft, copy}) => {
+      if (copy) {
+        const file = new LocalFile(ui,copy.xml,copy.title,true)
+        ui.fileLoaded(file)
+        if (ui.fileLoadedError || ui.getCurrentFile() !== file) throw Error('无法打开图纸副本')
+        file.setModified(true)
+        file.addUnsavedStatus()
+      }
       if (entry) window.desktopOpen(entry)
       if (draft) await drafts.restore(draft)
       setTimeout(() => {
@@ -290,6 +305,6 @@
           local: !!ui.getCurrentFile()?.fileHandle
         }))
       }, 2000)
-    }).catch(error => ui.showError('无法恢复草稿，原文件已保留', String(error), '知道了'))
+    }).catch(error => ui.showError('无法载入图纸，原文件已保留', String(error), '知道了'))
   }
 })()

@@ -40,6 +40,10 @@ const editor = out+'/js/app.min.js'
 const allowDesktop = '(isLocalStorage||!window.desktopCli)'
 // Match desktop defaults without resetting an explicit autosave preference.
 replace(editor,/(autosave[:=])!EditorUi\.isElectronApp/g,'$1false')
+// Dialog help still goes through the native external-link confirmation.
+replace(editor,/\b\w+\.isOffline\(\)(?=\|\|\s*(?:null==\w+\|\|)?\w+\.appendChild\(\w+\.createHelpIcon\()/g,'window.desktopCli')
+// Named export presets use the same desktop preferences as the last export.
+replace(editor,/isLocalStorage(?=&&0<=mxUtils\.indexOf\(EditorUi\.exportPresetFormats,)/,allowDesktop)
 // Enable both the configuration dialog and its startup reader.
 replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\?\w+\.actions\.addAction\("configuration\.\.\.")/,allowDesktop)
 replace(editor,/isLocalStorage(?=&&\s*null!=localStorage&&"1"!=urlParams\.embed\)\{var \w+=localStorage\.getItem\(Editor\.configurationKey\))/,allowDesktop)
