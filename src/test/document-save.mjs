@@ -1,0 +1,73 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+
+globalThis.window = {}
+globalThis.document = {}
+globalThis.LocalFile = class {}
+globalThis.Editor = {addRetryToError() {}}
+globalThis.App = {MODE_DEVICE:'device'}
+globalThis.mxResources = {get:key=>key}
+await import('../document-save.js')
+
+test('Save As commits ownership only after writing, even with late callbacks',async () => {
+  for (const outcome of ['failed','saved','post-write error','timeout']) {
+    const released = []
+    const old = {release:()=>released.push('old')}
+    const target = {getFile:async()=>({name:'new.drawio'}),release:()=>released.push('new')}
+    window.showSaveFilePicker = async()=>target
+    let finish, timeout, clears=0
+    const file = Object.assign(new LocalFile(),{
+      fileHandle:old,title:'old.drawio',getTitle(){ return this.title },
+      save(revision,ok,fail){ finish=()=>outcome==='saved'?ok():fail(Error('injected')) },
+      isModified:()=>false,handleFileSuccess(){},handleFileError(){}
+    })
+    const ui = {
+      saveFile(){},getCurrentFile:()=>file,clearStatus(){},setMode(){},createFileSystemOptions(){},
+      editor:{graph:{stopEditing(){},isEditing:()=>false}},
+      spinner:{spin(el,label,onTimeout){timeout=onTimeout;return true}}
+    }
+    const pending=window.installDocumentSave(ui,{clear(){clears++}})
+    const result=ui.saveFile(true)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert(pending())
+    assert.equal(await ui.saveFile(true),false)
+    if(outcome==='timeout'){
+      timeout(Error('timeout'))
+      assert.equal(await result,false)
+      assert.deepEqual(released,[])
+    }
+    target.committed=outcome==='post-write error'
+    finish()
+    const committed=outcome==='saved'||target.committed
+    assert.equal(await result,outcome==='saved')
+    assert.equal(pending(),false)
+    assert.equal(file.fileHandle,committed?target:old)
+    assert.equal(file.title,committed?'new.drawio':'old.drawio')
+    assert.deepEqual(released,[committed?'old':'new'])
+    assert.equal(clears,outcome==='saved'?1:0)
+  }
+})
+
+test('manual save waits for autosave and checks the active document',async () => {
+  for (const scenario of ['switch','clean','changed']) {
+    const switched=scenario==='switch'
+    let clears=0
+    let resume,writes=0
+    const file = Object.assign(new LocalFile(),{
+      savingFile:true,fileHandle:{},afterSave(fn){resume=fn},
+      save(revision,ok){writes++;ok()},isModified:()=>scenario!=='clean' && writes===0,handleFileSuccess(){}
+    })
+    let current=file
+    const ui={getCurrentFile:()=>current,saveFile(){},timeout:1000,clearStatus(){},
+      editor:{graph:{stopEditing(){},isEditing:()=>false}},spinner:{spin:()=>true}}
+    window.installDocumentSave(ui,{clear(){clears++}})
+    const saved=ui.saveFile(false)
+    assert.equal(writes,0)
+    if(switched)current={}
+    file.savingFile=false
+    resume()
+    assert.equal(await saved,!switched)
+    assert.equal(writes,scenario==='changed'?1:0)
+    assert.equal(clears,switched?0:1)
+  }
+})

@@ -348,6 +348,20 @@ function test(testExports,testMenu,testSync,testLibrary) {
         handle.createWritable=write
         f.handleFileError=fail
         if(failures!==1 || !f.isModified() || ui.getCurrentFile()!==f) throw Error('write failure lost file')
+        const picker=window.showSaveFilePicker, title=f.getTitle(), descriptor=f.desc
+        let released=0
+        window.showSaveFilePicker=async()=>({
+          getFile:async()=>({name:'failed-copy.drawio'}),
+          createWritable:async()=>{throw Error('write failed')},
+          release:()=>{released++}
+        })
+        f.handleFileError=()=>ui.spinner.stop()
+        const saved=await ui.saveFile(true)
+        f.handleFileError=fail
+        window.showSaveFilePicker=picker
+        if(saved || released!==1 || f.fileHandle!==handle || f.desc!==descriptor || f.getTitle()!==title || !f.isModified())
+          throw Error('failed Save As changed binding')
+        await invoke('report',{message:'PASS save as rollback'})
         window.failClear=true
         ui.showError=()=>{clears++}
         await window.desktopClose(true)
@@ -451,6 +465,18 @@ function test(testExports,testMenu,testSync,testLibrary) {
         cancel()
         await closing
         if(!ended || !f.isModified() || f.fileHandle) throw Error('cancel lost changes')
+        const originalTitle=f.getTitle(), fail=f.handleFileError
+        let picks=0, releases=0
+        window.showSaveFilePicker=async()=>{
+          picks++
+          return {getFile:async()=>({name:'failed.drawio'}),createWritable:async()=>{throw Error('write failed')},release:()=>{releases++}}
+        }
+        f.handleFileError=()=>ui.spinner.stop()
+        await window.desktopClose()
+        await ui.saveFile(false)
+        f.handleFileError=fail
+        if(picks!==2 || releases!==2 || f.fileHandle || f.getTitle()!==originalTitle || !f.isModified()) throw Error('first save rollback')
+        await invoke('report',{message:'PASS first save rollback and retry'})
         const spin=ui.spinner.spin
         let released=false
         window.showSaveFilePicker=async()=>({getFile:async()=>({name:'busy.drawio'}),release:()=>{released=true}})
