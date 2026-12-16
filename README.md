@@ -57,3 +57,7 @@ or application updates. For other platforms, see
 This project is independent of JGraph. The desktop code is licensed under
 [GPL-3.0](LICENSE). The [upstream editor](https://github.com/jgraph/drawio/tree/v32.8.8)
 and third-party assets retain their respective licenses.
+
+## Local MCP server
+
+[Set up the optional draw.io Tauri MCP server](mcp/README.md).
