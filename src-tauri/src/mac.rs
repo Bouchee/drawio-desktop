@@ -17,7 +17,7 @@ impl Launch {
             transform:
                 serde_json::json!({"normalize":args.options.normalize,"layout":args.options.layout,"mermaidImage":args.options.mermaid_image})
                     .to_string(),
-            inputs: args.inputs.iter().filter(|p| p.is_file()).count(),
+            inputs: args.inputs.len(),
         }
     }
 }

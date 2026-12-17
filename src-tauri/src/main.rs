@@ -240,9 +240,19 @@ async fn open_window(window: WebviewWindow) -> Result<(), String> {
     }
     Ok(())
 }
+
+fn launch_path(input: &Path) -> Result<PathBuf, String> {
+    let describe = |e| format!("{}: {e}", input.display());
+    let path = std::path::absolute(input).map_err(describe)?;
+    if !path.metadata().map_err(describe)?.is_file() {
+        return Err(format!("{}: expected a regular file", input.display()));
+    }
+    Ok(path)
+}
+
 fn main() {
     cli::mark("main");
-    let args = cli::Args::parse_from(
+    let mut args = cli::Args::parse_from(
         std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")),
     );
     let context = tauri::generate_context!();
@@ -253,6 +263,11 @@ fn main() {
         }
         return;
     }
+    args.inputs = args
+        .inputs
+        .into_iter()
+        .filter_map(|path| launch_path(&path).inspect_err(|e| eprintln!("{e}")).ok())
+        .collect();
     tauri::Builder::default()
         .menu(menu::build)
         .on_menu_event(menu::dispatch)
@@ -264,7 +279,7 @@ fn main() {
                 eprintln!("Live MCP disabled: {error}");
             }
             mac::install_wheel_monitor(app.handle().clone());
-            for path in args.inputs.into_iter().filter(|p| p.is_file()) {
+            for path in args.inputs {
                 if let Err(e) = open_editor(app.handle(), Some(path), None) {
                     eprintln!("{e}")
                 }
@@ -386,6 +401,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_paths_preserve_valid_inputs_and_report_bad_names() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let relative = dir.path().file_name().unwrap();
+        let file = std::path::Path::new(relative).join("测试.drawio");
+        std::fs::write(&file, "test").unwrap();
+        assert_eq!(
+            launch_path(&file).unwrap(),
+            std::env::current_dir().unwrap().join(&file)
+        );
+        let missing = file.with_file_name("missing.drawio");
+        assert!(launch_path(&missing).unwrap_err().contains("missing.drawio"));
+        assert!(!missing.exists());
+        assert!(launch_path(dir.path()).is_err());
+    }
 
     #[test]
     fn save_and_detect_concurrent_changes() {
