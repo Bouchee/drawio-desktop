@@ -1,6 +1,8 @@
 use rmcp::{model::*, service::RequestContext, ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
+mod codec;
 mod pages;
+mod tools;
 use std::{env, io::Write, path::PathBuf, process::Stdio};
 #[path = "../../../src-tauri/src/document.rs"]
 mod document;
@@ -47,14 +49,14 @@ impl Host {
         let mut session = self.jobs.lock().await;
         let name = request.name.to_string();
         let mermaid = name == "open_drawio_mermaid";
-        let mut job = serde_json::to_value(request)?;
+        let mut args = Value::Object(request.arguments.unwrap_or_default());
         let create = name == "create_drawio_file";
         let mut file = None;
         if matches!(
             name.as_str(),
             "list_pages" | "get_page" | "set_page" | "create_drawio_file"
         ) {
-            let path = job["arguments"]["path"].take();
+            let path = args["path"].take();
             let path = std::path::absolute(path.as_str().ok_or("Missing file path")?)?;
             let ext = path
                 .extension()
@@ -69,24 +71,34 @@ impl Host {
                 .ok_or("Missing parent")?
                 .canonicalize()?
                 .join(path.file_name().ok_or("Missing filename")?);
-            let baseline = if create {
-                if document::stamp(&path)?.is_some() {
-                    return Err("File already exists".into());
-                }
-                None
-            } else {
-                let bytes = document::snapshot(&path)?.1.ok_or("Missing diagram")?;
-                if name == "set_page" {
-                    let xml = job["arguments"]["content"]
-                        .as_str()
-                        .ok_or("Missing page XML")?;
-                    pages::validate(xml.trim(), "mxGraphModel")?;
-                }
-                job["document"] = Value::String(std::str::from_utf8(&bytes)?.to_owned());
-                Some(bytes)
-            };
-            file = Some((path, baseline));
+            if !create {
+                let reply = session.seen.run(&name, path, &args)?;
+                return Ok(CallToolResult::success(vec![ContentBlock::text(reply)]));
+            }
+            if document::stamp(&path)?.is_some() {
+                return Err("File already exists".into());
+            }
+            file = Some(path);
         }
+        if name == "get_drawio_reference" {
+            let reference = tools::reference(args["format"].as_str())?;
+            return Ok(CallToolResult::success(vec![ContentBlock::text(reference)]));
+        }
+        if create || name == "open_drawio_xml" {
+            let xml = args["content"].as_str().ok_or("Expected XML content")?;
+            let expanded = pages::expand_input(xml)?;
+            if expanded.as_ref() != xml {
+                args["content"] = Value::String(expanded.into_owned());
+            }
+        }
+        let operation = match name.as_str() {
+            "create_drawio_file" | "open_drawio_xml" => "xml",
+            "open_drawio_csv" => "csv",
+            "open_drawio_mermaid" => "mermaid",
+            "search_shapes" => "search",
+            _ => return Err("Unknown drawing operation".into()),
+        };
+        let job = serde_json::json!({"operation":operation,"args":args});
         // Cancellation or a broken pipe drops the worker, so a stale reply cannot
         // be consumed by the next caller. Never replay a failed request.
         if let Some(worker) = &mut session.worker {
@@ -100,50 +112,32 @@ impl Host {
         };
         let result = worker.call(job).await?;
         session.worker = Some(worker);
-        if result["isError"] == true {
-            return Ok(serde_json::from_value(result)?);
+        if let Some(error) = result["error"].as_str() {
+            return Err(error.to_owned().into());
         }
-        if let Some((path, baseline)) = file {
-            let mut changed_page = None;
-            if name == "get_page" || name == "set_page" {
-                let index = result["page"].as_u64().ok_or("Missing page index")? as usize;
-                let offset = result["offset"].as_u64().ok_or("Missing page offset")? as usize;
-                let bytes = baseline.as_deref().ok_or("Missing diagram snapshot")?;
-                if name == "get_page" {
-                    let reply = serde_json::from_value(result["reply"].clone())?;
-                    session.seen.record(path, bytes, index, offset)?;
-                    return Ok(reply);
-                }
-                session.seen.check(&path, bytes, index, offset)?;
-                changed_page = Some(index);
-            }
-            if create || name == "set_page" {
-                let xml = result["write"]
-                    .as_str()
-                    .ok_or("Missing transformed diagram")?;
-                if let Some(expanded) = result["expanded"].as_str() {
-                    roxmltree::Document::parse(xml).map_err(|e| format!("Invalid XML: {e}"))?;
-                    pages::validate(expanded, "mxfile")?;
-                } else {
-                    pages::validate(xml, "mxfile")?;
-                }
-                document::commit(&path, baseline.as_deref(), xml.as_bytes(), true)?;
-                session.seen.committed(&path, changed_page);
-                let mut text = if create {
-                    format!("Created {}", path.display())
-                } else {
-                    format!("Updated page {} in {}", result["page"], path.display())
-                };
-                append_notes(&mut text, &result);
-                return Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
-            }
-            return Ok(serde_json::from_value(result)?);
+        if name == "search_shapes" {
+            let matches = result["matches"]
+                .as_array()
+                .ok_or("Missing shape results")?;
+            let reply = if matches.is_empty() {
+                "No matching shapes found".to_string()
+            } else {
+                serde_json::to_string_pretty(matches)?
+            };
+            return Ok(CallToolResult::success(vec![ContentBlock::text(reply)]));
         }
-        let Some(data) = result["diagram"].as_str() else {
-            return Ok(serde_json::from_value(result)?);
+        let raw = result["diagram"].as_str().ok_or("Missing drawing result")?;
+        let data = if mermaid {
+            raw.to_owned()
+        } else {
+            pages::wrap(raw)?
         };
-        if !mermaid {
-            pages::validate(data, "mxfile")?;
+        if let Some(path) = file {
+            document::commit(&path, None, data.as_bytes(), true)?;
+            session.seen.forget(&path);
+            let mut text = format!("Created {}", path.display());
+            append_notes(&mut text, &result);
+            return Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
         }
         let folder = env::home_dir()
             .ok_or("missing home directory")?
@@ -229,14 +223,12 @@ async fn main() -> Result<()> {
         .parent()
         .ok_or("missing executable directory")?
         .to_owned();
-    let mut worker = Worker::start(&bin)?;
-    let mut tools: Vec<Tool> = serde_json::from_value(worker.call(Value::Null).await?)?;
-    tools.extend(live::tools()?);
+    let tools = tools::catalog()?;
     let host = Host {
         bin,
         tools,
         jobs: Mutex::new(Session {
-            worker: Some(worker),
+            worker: None,
             seen: pages::Reads::default(),
         }),
     };

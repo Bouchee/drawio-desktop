@@ -17,13 +17,13 @@ It runs the pinned version of dmgbuild in an isolated environment.
 ## Get the source
 
 For the current branch, follow the [README](README.md).
-For the 32.8.8 MCP preview source archive, verify SHA256SUMS, extract the archive
+For the 32.8.8 source archive, verify SHA256SUMS, extract the archive
 and fetch the matching editor before proceeding to **Build and run**.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-tar -xzf drawio-tauri-32.8.8-mcp-preview.2-source.tar.gz
-cd drawio-tauri-32.8.8-mcp-preview.2
+tar -xzf drawio-tauri-32.8.8-source.tar.gz
+cd drawio-tauri-32.8.8
 git clone --depth 1 --branch v32.8.8 https://github.com/jgraph/drawio.git drawio
 test "$(git -C drawio rev-parse HEAD)" = 2b09b3e228467cb4b74c2318ad364d5542ec76fb
 ```
@@ -33,33 +33,6 @@ Node.js 24.24.0 ARM64 distribution and upstream shape index. Network access
 is required on the first build. The package includes the runtime license.
 The app is signed again after installing the helpers. The stdio smoke test
 runs before DMG creation.
-
-### Older preview
- The two methods below
-reproduce Preview 1, which builds the application bundle only.
-Preview 1 requires the matching official 32.8.0 app.
-
-### Git checkout
-
-```sh
-git clone --branch tauri-v32.8.0-preview.1 --recurse-submodules --shallow-submodules \
-  https://github.com/Bouchee/drawio-desktop.git
-cd drawio-desktop
-```
-
-### Release archive
-
-Download the named source archive, `BUILD.md` and `SHA256SUMS` from the
-[preview release](https://github.com/Bouchee/drawio-desktop/releases/tag/tauri-v32.8.0-preview.1)
-into the same directory. GitHub's automatic archives have different checksums.
-The archive omits the editor submodule. Fetch it after extraction.
-
-```sh
-shasum -a 256 -c SHA256SUMS
-tar -xzf drawio-tauri-32.8.0-preview.1-source.tar.gz
-cd drawio-tauri-32.8.0-preview.1
-git clone --depth 1 --branch v32.8.0 https://github.com/jgraph/drawio.git drawio
-```
 
 ## Build and run
 
@@ -84,8 +57,8 @@ To package an existing release build again, run `npm run postbuild`.
 
 ```sh
 cd release
-shasum -a 256 -c drawio-tauri-32.8.8-mcp-preview.4-macos-arm64.dmg.sha256
-open drawio-tauri-32.8.8-mcp-preview.4-macos-arm64.dmg
+shasum -a 256 -c drawio-tauri-32.8.8-macos-arm64.dmg.sha256
+open drawio-tauri-32.8.8-macos-arm64.dmg
 cd ..
 ```
 

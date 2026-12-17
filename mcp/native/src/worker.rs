@@ -21,10 +21,10 @@ impl Worker {
         let mut process = Command::new(bin.join("drawio-js"))
             .arg(resources.join("worker.mjs"))
             .env_clear()
-            .env("DRAWIO_ELK_URL", resources.join("drawio-elk.min.js"))
-            .env("DRAWIO_ROUTING_URL", resources.join("libavoid-routing.js"))
+            .env("DRAWIO_ELK_PATH", resources.join("drawio-elk.min.js"))
+            .env("DRAWIO_ROUTING_PATH", resources.join("libavoid-routing.js"))
             .env(
-                "DRAWIO_SHAPE_INDEX_URL",
+                "DRAWIO_SHAPE_INDEX_PATH",
                 resources.join("search-index.json"),
             )
             .stdin(Stdio::piped())

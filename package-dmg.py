@@ -5,6 +5,7 @@
 """Package the Apple Silicon app with a fixed Finder layout."""
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -17,13 +18,19 @@ name = config["productName"]
 app = Path("src-tauri/target/aarch64-apple-darwin/release/bundle/macos") / f"{name}.app"
 release = Path("release")
 release.mkdir(exist_ok=True)
-filename = f"drawio-tauri-{config['version']}-mcp-preview.4-macos-arm64.dmg"
+filename = f"drawio-tauri-{config['version']}-macos-arm64.dmg"
 subprocess.run([sys.executable, "mcp/native/bundle.py", app], check=True)
 subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
 
 subprocess.run([sys.executable, "mcp/native/smoke.py", app, "--symlink"], check=True)
 
-subprocess.run([sys.executable, "mcp/native/page_test.py", app], check=True)
+# Only the host may be required for page I/O, even when the drawing worker is absent.
+with TemporaryDirectory() as tmp:
+    standalone = Path(tmp) / "Standalone.app"
+    binaries = standalone / "Contents/MacOS"
+    binaries.mkdir(parents=True)
+    shutil.copy(app / "Contents/MacOS/drawio-mcp", binaries)
+    subprocess.run([sys.executable, "mcp/native/page_test.py", standalone], check=True)
 
 # Write the Finder metadata directly so the layout does not depend on Apple Events.
 with TemporaryDirectory(dir=release) as tmp:

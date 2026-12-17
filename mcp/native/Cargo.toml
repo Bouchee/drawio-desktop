@@ -1,6 +1,6 @@
 [package]
 name = "drawio-mcp"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 license = "GPL-3.0-only"
 publish = false
@@ -13,3 +13,7 @@ tokio = { version = "1", features = ["rt", "macros", "process", "io-util", "sync
 tempfile = "3"
 sha2 = "0.10"
 roxmltree = "0.21.3"
+base64 = "0.22"
+flate2 = "1"
+percent-encoding = "2"
+getrandom = "0.4"

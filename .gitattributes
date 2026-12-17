@@ -2,20 +2,13 @@
 mcp/shared/** linguist-vendored
 mcp/shared/icon-table.js linguist-generated
 mcp/mcp-tool-server/vendor/** linguist-vendored
-mcp/mcp-tool-server/src/elk-engine.js linguist-vendored
 mcp/mcp-tool-server/src/elk-pass.js linguist-vendored
 mcp/mcp-tool-server/src/libavoid-pass.js linguist-vendored
-mcp/mcp-tool-server/src/cdn-cache.js linguist-vendored
-mcp/mcp-tool-server/src/shape-index.js linguist-vendored
 
 # Unmodified upstream algorithm tests. Local integration tests remain counted.
 mcp/mcp-tool-server/test/edge-waypoints.test.js linguist-vendored
-mcp/mcp-tool-server/test/elk-pass.test.js linguist-vendored
-mcp/mcp-tool-server/test/icon-search.test.js linguist-vendored
 mcp/mcp-tool-server/test/label-perimeter.test.js linguist-vendored
-mcp/mcp-tool-server/test/libavoid-pass.test.js linguist-vendored
 mcp/mcp-tool-server/test/mermaid-elk.test.js linguist-vendored
 mcp/mcp-tool-server/test/normalize-model.test.js linguist-vendored
 mcp/mcp-tool-server/test/repair-xml.test.js linguist-vendored
-mcp/mcp-tool-server/test/shape-index.test.js linguist-vendored
 mcp/mcp-tool-server/test/shape-search.test.js linguist-vendored

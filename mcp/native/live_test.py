@@ -25,7 +25,17 @@ with tempfile.TemporaryDirectory(dir="src-tauri/target") as tmp:
       clearInterval(timer)
       // A non-finite field must become JSON null before WebKit bridges the reply.
       const live = window.desktopLive
-      window.desktopLive = (...args) => ({...live(...args), nonFinite: NaN})
+      // Exercise the actual edit guards while holding a simulated mouse drag.
+      let dragging = true
+      window.desktopLive = (name,...args) => {
+        const previous = graph.isMouseDown
+        if (dragging) graph.isMouseDown = true
+        try { return {...live(name,...args), nonFinite: NaN} }
+        finally {
+          graph.isMouseDown = previous
+          if (name === 'undo') dragging = false
+        }
+      }
       ui.editor.autosave = false
       file.isAutosave = () => false
       graph.insertVertex(graph.getDefaultParent(),'html','HTML',50,200,150,60,'html=1;whiteSpace=wrap;')

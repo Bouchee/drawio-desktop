@@ -3,12 +3,9 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { routeXml } from "../src/libavoid-pass.js";
-import { ROUTING_CORE } from "../src/cdn-cache.js";
 
-// Route with the vendored core instead of the CDN / per-user cache, so the
-// tests run offline and against a known routing core. The wasm is vendored.
-ROUTING_CORE.url = fileURLToPath(
-  new URL("../vendor/libavoid/libavoid-routing.js", import.meta.url));
+process.env.DRAWIO_ROUTING_PATH = fileURLToPath(
+  new URL("../../../drawio/src/main/webapp/js/libavoid-js/libavoid-routing.js", import.meta.url));
 
 // Source and target side by side at height y, a tall obstacle between them.
 function vertex(id, x, y, w, h)

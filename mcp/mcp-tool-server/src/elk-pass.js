@@ -3,7 +3,7 @@
 // The app server runs ELK in the browser against the live mxGraph model of
 // the rendered diagram. The tool server has no renderer — it just compresses
 // XML into a #R URL — so here we drive the SAME drawio-elk bridge the
-// editor and the app server use (ElkLayout, loaded from the CDN by
+// editor and the app server use (ElkLayout, loaded locally by
 // elk-engine.js) against the headless model that shared/mx-xml.js parses out
 // of the XML, and let it write the new geometries and edge styles back.
 //
@@ -67,7 +67,6 @@ export async function layoutXml(xml, options)
   var direction = (options != null && options.direction === "horizontal")
     ? "horizontal" : "vertical";
 
-  // Throws when neither the CDN nor the cache can provide the bundle.
   var bridge = await getElkBridge();
   var shared = await loadShared();
 

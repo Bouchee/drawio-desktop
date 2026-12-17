@@ -69,6 +69,7 @@ pub(crate) fn commit(
         None
     };
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    // New drawings stay private (0600). Existing drawings retain their original mode.
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(bytes)?;
     // Capture the written inode before commit. A rename can change ctime,

@@ -4,7 +4,7 @@ An independent desktop client for editing `.drawio` files on Apple Silicon.
 It runs the draw.io 32.8.8 editor in macOS WKWebView. Rust handles local files,
 recovery, native menus and command-line exports.
 
-**Source preview** · [Build instructions](BUILD.md) · [中文使用指南](docs/usage.zh-CN.md) · [Releases](https://github.com/Bouchee/drawio-tauri/releases)
+**Source release** · [Build instructions](BUILD.md) · [中文使用指南](docs/usage.zh-CN.md) · [Releases](https://github.com/Bouchee/drawio-tauri/releases)
 
 ## Build
 
@@ -18,7 +18,7 @@ git clone --recurse-submodules --shallow-submodules https://github.com/Bouchee/d
 cd drawio-tauri
 npm ci
 npm run build
-open release/drawio-tauri-32.8.8-mcp-preview.4-macos-arm64.dmg
+open release/drawio-tauri-32.8.8-macos-arm64.dmg
 ```
 
 Drag **draw.io Tauri** to **Applications**. The disk image and its SHA-256 checksum are in `release/`.

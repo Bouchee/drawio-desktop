@@ -4,22 +4,11 @@ import { layoutXml } from "../src/elk-pass.js";
 import { getElkBridge } from "../src/elk-engine.js";
 import { installMxGlobals, MxCell, MxGraphModel, MxGraph } from "../../shared/mx-model.js";
 
-// The layout tests drive the real drawio-elk bundle (CDN, then the per-user
-// cache). Without it there is nothing meaningful to assert, so they skip
-// rather than fail on an offline machine.
-let bridgeError = null;
+import { fileURLToPath } from "node:url";
 
-try
-{
-  await getElkBridge();
-}
-catch (e)
-{
-  bridgeError = e;
-}
-
-const needsElk = bridgeError == null ? {} :
-  { skip: "drawio-elk bundle unavailable: " + bridgeError.message };
+process.env.DRAWIO_ELK_PATH = fileURLToPath(
+  new URL("../../../drawio/src/main/webapp/js/elk/drawio-elk.min.js", import.meta.url));
+await getElkBridge();
 
 function cellGeometry(xml, id)
 {
@@ -73,7 +62,7 @@ test("content without cells is returned untouched", async function ()
 
 // ─── Layout ──────────────────────────────────────────────────────
 
-test("stacked vertices are laid out without overlap", needsElk, async function ()
+test("stacked vertices are laid out without overlap", async function ()
 {
   const before = ["a", "b", "c"].map(function (id) { return cellGeometry(FLOW, id); });
 
@@ -98,7 +87,7 @@ test("stacked vertices are laid out without overlap", needsElk, async function (
   assert.equal(geos[1].height, 80);
 });
 
-test("direction horizontal lays the flow out left to right", needsElk, async function ()
+test("direction horizontal lays the flow out left to right", async function ()
 {
   const after = await layoutXml(FLOW, { direction: "horizontal" });
   const a = cellGeometry(after, "a");
@@ -108,7 +97,7 @@ test("direction horizontal lays the flow out left to right", needsElk, async fun
   assert.equal(c.y, a.y);
 });
 
-test("edges get waypoints and the canonical orthogonal style", needsElk, async function ()
+test("edges get waypoints and the canonical orthogonal style", async function ()
 {
   const after = await layoutXml(FLOW);
 
@@ -117,7 +106,7 @@ test("edges get waypoints and the canonical orthogonal style", needsElk, async f
 });
 
 test("entities in a restyled edge's style are written back escaped once",
-  needsElk, async function ()
+  async function ()
 {
   const xml = FLOW.replace('<mxCell id="e1" edge="1"',
     '<mxCell id="e1" style="fontFamily=A &amp; B;" edge="1"');
@@ -127,7 +116,7 @@ test("entities in a restyled edge's style are written back escaped once",
   assert.ok(!after.includes("&amp;amp;"), "the style was escaped twice");
 });
 
-test("laying out twice changes nothing the second time", needsElk, async function ()
+test("laying out twice changes nothing the second time", async function ()
 {
   const once = await layoutXml(FLOW);
   const twice = await layoutXml(once);
@@ -135,7 +124,7 @@ test("laying out twice changes nothing the second time", needsElk, async functio
   assert.equal(twice, once);
 });
 
-test("cells the layout did not touch stay byte-identical", needsElk, async function ()
+test("cells the layout did not touch stay byte-identical", async function ()
 {
   const after = await layoutXml(FLOW);
 
@@ -146,7 +135,7 @@ test("cells the layout did not touch stay byte-identical", needsElk, async funct
 });
 
 test("children stay inside their container, below the title bar",
-  needsElk, async function ()
+  async function ()
 {
   const xml = "<mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/>" +
     '<mxCell id="g" value="Group" style="swimlane;html=1;startSize=30;" vertex="1" parent="1">' +
@@ -173,7 +162,7 @@ test("children stay inside their container, below the title bar",
 });
 
 test("<object>-wrapped cells are laid out by the wrapper's id",
-  needsElk, async function ()
+  async function ()
 {
   const xml = "<mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/>" +
     '<object label="One" owner="team" id="s1"><mxCell style="html=1;" vertex="1" parent="1">' +
@@ -198,7 +187,7 @@ test("<object>-wrapped cells are laid out by the wrapper's id",
 });
 
 test("every page of a multi-page file is laid out on its own",
-  needsElk, async function ()
+  async function ()
 {
   const page = function (suffix)
   {
@@ -231,7 +220,7 @@ test("every page of a multi-page file is laid out on its own",
 });
 
 test("cells without geometry and dangling edges are handled",
-  needsElk, async function ()
+  async function ()
 {
   const xml = "<mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/>" +
     '<mxCell id="a" value="A" style="html=1;" vertex="1" parent="1">' +
@@ -253,7 +242,7 @@ test("cells without geometry and dangling edges are handled",
   assert.equal(overlaps(cellGeometry(after, "a"), cellGeometry(after, "b")), false);
 });
 
-test("malformed or empty diagrams come back unchanged", needsElk, async function ()
+test("malformed or empty diagrams come back unchanged", async function ()
 {
   const truncated = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
     '<mxCell id="x" vertex="1" parent="1">';

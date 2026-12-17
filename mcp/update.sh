@@ -13,7 +13,7 @@ old=$(git show -s --format=%s "$base" | awk '{print $NF}')
 git merge-base --is-ancestor "$old" "$tip" || { echo "Review rewritten upstream history." >&2; exit 1; }
 
 # Keep the original layout for relative imports, but exclude unrelated apps and plugins.
-for path in LICENSE shared mcp-tool-server/src/index.js mcp-tool-server/src/pages.js mcp-tool-server/vendor; do
+for path in LICENSE shared mcp-tool-server/src/index.js mcp-tool-server/vendor; do
   git cat-file -e "$tip:$path"
 done
 tree=$(

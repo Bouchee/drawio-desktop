@@ -1,19 +1,5 @@
-// Server-side libavoid edge-routing pass for open_drawio_xml.
-//
-// The app server runs libavoid in the browser against the live mxGraph model.
-// The tool server has no renderer — it just compresses XML into a #R URL
-// — so here we run the SAME shared routing core (AvoidRouting.computeRoutes)
-// against the headless model shared/mx-xml.js parses out of the XML, and let
-// it write the resulting waypoints back before the XML is compressed.
-//
-// Every page (`<mxGraphModel>`) is routed on its own: cell ids and obstacles
-// belong to one page, and a page never sees another page's shapes — the
-// same guarantee the ELK layout pass and the normalization get from
-// transformPages. Only the routed edges are rewritten; every other byte of
-// the document stays as authored. Anything unexpected leaves that page
-// unrouted, so a parse hiccup never produces a broken diagram, only an
-// un-routed one.
-
+// Route each page with the same local routing core as the desktop editor.
+import { localSource } from "./local-source.js";
 import { AvoidLib } from "../vendor/libavoid/libavoid-node.mjs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -21,70 +7,20 @@ import { fileURLToPath } from "url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = join(__dirname, "..", "vendor", "libavoid", "libavoid.wasm");
 
-// The routing core is libavoid-routing.js (canonical source: drawio-dev
-// js/libavoid-js/ — the same artifact the draw.io editor bundles and the app
-// server loads from the CDN). It is a plain browser script that assigns
-// globalThis.AvoidRouting. Loaded through the ETag-revalidated per-user disk
-// cache (cdn-cache.js: primed by npm postinstall, refreshed from the
-// viewer.diagrams.net CDN only when the file actually changed — a 304
-// otherwise), so routing fixes ship with draw.io releases without
-// re-vendoring here; the vendored copy is the last fallback (CDN unreachable
-// with a cold cache, path not yet in a release, or the source failing the
-// sanity check below). The WASM glue + binary stay vendored either way: the
-// CDN only serves the browser build of the glue, and the core is
-// deliberately compatible with the bindings both builds expose. One
-// revalidation per process (memoized like the wasm load).
-import { loadCachedSource, ROUTING_CORE } from "./cdn-cache.js";
-
-let routingPromise = null;
-
-// Indirect eval runs in global scope, where the script's IIFE assigns
-// globalThis.AvoidRouting — the same effect as a side-effect import. Throws
-// on unusable source, so loadCoreSource never caches or returns one. The
-// global is cleared first: loadCoreSource validates the cached copy before
-// a download, and its leftover global must not vouch for a fresh body that
-// fails to define AvoidRouting itself.
-function evalRoutingCore(src)
-{
-  delete globalThis.AvoidRouting;
-
-  (0, eval)(src);
-
-  if (globalThis.AvoidRouting == null ||
-    typeof globalThis.AvoidRouting.computeRoutes !== "function")
-  {
-    throw new Error("AvoidRouting missing after eval");
-  }
-}
+let routing;
 
 function getRouting()
 {
-  if (routingPromise == null)
+  if (!routing)
   {
-    routingPromise = loadCachedSource(ROUTING_CORE, evalRoutingCore).then(function(src)
+    (0, eval)(localSource("DRAWIO_ROUTING_PATH"));
+    if (typeof globalThis.AvoidRouting?.computeRoutes !== "function")
     {
-      // Evaluate the returned choice: a NEWER download that failed
-      // validation is evaluated (clearing the global) AFTER the cached
-      // copy loadCachedSource falls back to, so the last eval doesn't
-      // necessarily match the returned source. Eval is idempotent and the
-      // file is tiny.
-      evalRoutingCore(src);
-
-      return globalThis.AvoidRouting;
-    }).catch(function(e)
-    {
-      // stderr — stdout carries the MCP protocol
-      console.error("[libavoid] routing core CDN/cache unavailable (" +
-        (e && e.message) + "); using the vendored copy");
-
-      // A script without import/export is valid ESM; import it for its
-      // side effect and read the global.
-      return import("../vendor/libavoid/libavoid-routing.js")
-        .then(function() { return globalThis.AvoidRouting; });
-    });
+      throw new Error("Invalid bundled libavoid-routing.js");
+    }
+    routing = globalThis.AvoidRouting;
   }
-
-  return routingPromise;
+  return routing;
 }
 
 // Lazy, memoized — the wasm only loads when routing is actually requested.
@@ -261,37 +197,16 @@ function setEdgeStyle(style)
   return kept.join(";") + ";";
 }
 
-/**
- * Route the edges of a draw.io XML document with libavoid, one page at a
- * time. Returns the XML with orthogonal obstacle-avoiding waypoints written
- * onto each edge, or the original XML unchanged if there's nothing to route
- * or anything goes wrong.
- *
- * @param {string} xml - mxGraphModel or mxfile XML
- * @returns {Promise<string>}
- */
 export async function routeXml(xml)
 {
-  try
+  if (typeof xml !== "string" || !xml.includes("<mxCell")) return xml;
+  const Routing = getRouting();
+  const Avoid = await getAvoid();
+  const shared = await loadShared();
+  return shared.xml.transformPages(xml, function(graph)
   {
-    if (typeof xml !== "string" || xml.indexOf("<mxCell") === -1) return xml;
-
-    // All three are memoized per process. The routing core is tiny; the
-    // wasm is the expensive one, but routing was explicitly asked for.
-    var Routing = await getRouting();
-    var Avoid = await getAvoid();
-    var shared = await loadShared();
-
-    return shared.xml.transformPages(xml, function(graph)
-    {
-      routeGraph(graph, Routing, Avoid, shared.model);
-    }).xml;
-  }
-  catch (e)
-  {
-    // Never break the diagram — fall back to the un-routed XML.
-    return xml;
-  }
+    routeGraph(graph, Routing, Avoid, shared.model);
+  }).xml;
 }
 
 // Routes one page's model: every vertex is an obstacle, every edge between

@@ -1,15 +1,18 @@
 # draw.io Tauri MCP
 
-The Rust executable is the only MCP entry point. The private JavaScript
-worker uses drawing algorithms from [jgraph/drawio-mcp](https://github.com/jgraph/drawio-mcp)
-under the included Apache license. It uses Node built-ins for page compression.
-The packaged server runs over stdio. The Rust host uses rmcp to negotiate the
-protocol, expose tools, serialize requests and open generated files with its
-containing app. The Rust host shares snapshot, locking, backup and atomic commit code
-with the desktop editor. A session reuses one private Node.js worker for
-in-memory page transformations and upstream drawing algorithms. It loads ELK, libavoid and the
-shape index locally. Remote icon lookup is disabled. The browser-only live
-selection extension is excluded. No system Node.js installation is required.
+The Rust host handles the MCP protocol, tool catalog and references. It
+parses pages with roxmltree, preserves mixed compressed and plain pages,
+and shares disk commit, conflict and backup checks with the desktop editor.
+The codec uses URI encoding, raw DEFLATE and Base64. The maximum inflated
+size is 64 MiB per page, measured before URI decoding.
+
+The three disk page tools and reference lookup work with the Rust executable
+alone. The seven live tools communicate directly with the running desktop
+editor. Creating or opening diagrams and searching shapes start a private
+JavaScript worker on demand. It reuses the upstream drawing algorithms from
+[jgraph/drawio-mcp](https://github.com/jgraph/drawio-mcp) under the included
+Apache license. ELK, libavoid and the shape index are local. No system
+Node.js installation is required to use the packaged app.
 
 ## Live canvas reads (0.3.0)
 
@@ -66,6 +69,12 @@ Only configure the service in trusted clients.
 
 ## Safe page edits
 
+Supply `page` as a nonempty string. In-range indices take precedence over
+names, then IDs. Numeric names and long IDs are supported. A model's XML
+declaration is stripped before embedding it in a plain or compressed page.
+New drawings default to owner-only mode (0600). Set sharing permissions
+explicitly when another account needs access.
+
 Before each `set_page`, read that page with `get_page` in the same connection.
 A list or a read of a different page does not refresh the target. If the target
 or file metadata changes, read it again and reconcile edits. The host checks
@@ -73,7 +82,7 @@ the current disk snapshot again at commit. Page writes check both the XML
 envelope and expanded page XML before replacing a file or its backup.
 
 Run `python3 mcp/native/page_test.py "$app"` to test two independent clients.
-The DMG build also runs these tests.
+The DMG build runs these tests against a copy of the Rust host with no drawing worker.
 
 ## Development
 
@@ -83,6 +92,9 @@ The `--symlink` flag launches the host through a temporary symbolic link.
 The optional `--open` flag opens three temporary examples and checks their
 exported SVG geometry and text. Add `--restart` to stop the test worker and
 verify that the same host starts a new one.
+Run the native tests with `cargo test --locked --manifest-path mcp/native/Cargo.toml`.
+The tool definitions in `native/src/tools.json` are embedded at compile time. Review
+upstream schema changes explicitly when updating the algorithms.
 Run the drawing tests with `npm --prefix mcp test` or
 `node --test mcp/mcp-tool-server/test/*.test.js`. The worker uses the shared
 source directory directly. It needs no npm install or npm publishing credentials.

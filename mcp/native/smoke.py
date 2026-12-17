@@ -2,6 +2,9 @@
 import json
 import html
 import fcntl
+import base64
+import zlib
+import urllib.parse
 import os
 import signal
 import time
@@ -98,6 +101,14 @@ with tempfile.TemporaryDirectory() as tmp, subprocess.Popen(
                     assert cells["a"]["label"] == "未保存的节点"
                     assert cells["e"]["source"] == "a" and cells["e"]["target"] == "b"
                     rev = page["revision"]
+                    for action, fields in [
+                        ("insert_cells",dict(cells=[dict(x=10,y=150,label="drag")])),
+                        ("update_cells",dict(cells=[dict(id="a",label="drag")])),
+                        ("connect_cells",dict(source="a",target="b")),
+                        ("undo",{})]:
+                        assert "busy" in call(action, revision=rev, error=True, **fields)
+                    assert json.loads(call("get_current_page"))["revision"] == rev
+                    print("PASS all live writes blocked during drag")
                     call("undo", revision=rev, error=True)
                     call("update_cells", revision=rev, cells=[dict(id="a", label="bad"), dict(id="missing", x=1)], error=True)
                     assert json.loads(call("get_current_page"))["xml"] == page["xml"]
@@ -146,41 +157,65 @@ with tempfile.TemporaryDirectory() as tmp, subprocess.Popen(
                 editor.wait(timeout=10)
         def child():
             return int(subprocess.check_output(["/usr/bin/pgrep", "-P", str(proc.pid), "-x", "drawio-js"]))
+        assert "mxGraphModel" in call("get_drawio_reference", format="xml")
+        assert "flowchart" in call("get_drawio_reference", format="mermaid").lower()
+        call("get_drawio_reference", format="unknown", error=True)
+        if "--restart" in sys.argv:
+            assert subprocess.run(["/usr/bin/pgrep", "-P", str(proc.pid), "-x", "drawio-js"],
+                                  stdout=subprocess.DEVNULL).returncode == 1
+        assert "rectangle" in call("search_shapes", query="rectangle").lower()
         if "--restart" in sys.argv:
             first = child()
-        assert "mxGraphModel" in call("get_drawio_reference", format="xml")
-        assert "rectangle" in call("search_shapes", query="rectangle").lower()
+        for name in ["search_shapes", "open_drawio_csv", "open_drawio_mermaid"]:
+            result = send("tools/call", {"name": name})
+            assert result.get("isError"), result
+            assert "Cannot read" not in result["content"][0]["text"], result
+        for limit in [-1, 0, 1.5, 51, "1", None]:
+            assert "limit" in call("search_shapes", query="aws", limit=limit, error=True)
+        assert len(json.loads(call("search_shapes", query="aws", limit=1))) == 1
+        icon = xml.replace('id="a" vertex=', 'id="a" style="icon=aws lambda;" vertex=')
+        encoded = base64.b64encode(zlib.compress(urllib.parse.quote(icon, safe="").encode(), wbits=-15)).decode()
+        imported = Path(tmp) / "compressed-input.drawio"
+        call("create_drawio_file", path=str(imported), content=f'<mxfile><diagram id="c">{encoded}</diagram></mxfile>')
+        assert "resIcon=mxgraph.aws4.lambda" in call("get_page",path=str(imported),page="c")
+        fenced = Path(tmp) / "fenced.drawio"
+        call("create_drawio_file", path=str(fenced), content=f'```xml\n<mxfile><diagram id="c">{encoded}</diagram></mxfile>\n```', postLayout="elk")
+        repaired = call("get_page", path=str(fenced), page="c")
+        assert "resIcon=mxgraph.aws4.lambda" in repaired and repaired.count('x="10"') < 2
+        broken = Path(tmp) / "bad-wrapper.drawio"
+        call("create_drawio_file",path=str(broken),content=f'<mxfile><diagram name="A & B">{encoded}</diagram></mxfile>',error=True)
+        assert not broken.exists()
         unread = Path(tmp) / "unread.drawio"
         initial = "<mxfile><diagram>" + xml + "</diagram></mxfile>"
         unread.write_text(initial)
-        assert "get_page" in call("set_page", path=str(unread), page=0, content=xml, error=True)
+        assert "get_page" in call("set_page", path=str(unread), page="0", content=xml, error=True)
         assert unread.read_text() == initial and not (Path(tmp)/".unread.drawio.bkp").exists()
         path = str(Path(tmp) / "示例.drawio")
         result = call("create_drawio_file", path=path, content=xml, postLayout="elk")
         assert "NOTE:" not in result and "failed" not in result.lower(), result
         call("create_drawio_file", path=path, content=xml, error=True)
         assert len(json.loads(call("list_pages", path=path))) == 1
-        layout = call("get_page", path=path, page=0)
+        layout = call("get_page", path=path, page="0")
         assert "输入" in layout and layout.count('x="10"') < 2, layout
         original = Path(path)
-        original.chmod(0o600)
+        assert original.stat().st_mode & 0o777 == 0o600
         previous = original.read_bytes()
         backup = original.with_name("." + original.name + ".bkp")
         for bad in ["<mxGraphModel><root>", "<mxGraphModelWrong/>", "<mxGraphModel><a></b></mxGraphModel>"]:
-            call("set_page", path=path, page=0, content=bad, error=True)
+            call("set_page", path=path, page="0", content=bad, error=True)
             assert original.read_bytes() == previous and not backup.exists()
         with original.open() as locked:
             fcntl.flock(locked, fcntl.LOCK_EX)
-            call("set_page", path=path, page=0, content=xml, error=True)
+            call("set_page", path=path, page="0", content=xml, error=True)
         assert original.read_bytes() == previous and not backup.exists()
         original.write_bytes(previous + b"\n")
-        call("set_page", path=path, page=0, content=xml, error=True)
+        call("set_page", path=path, page="0", content=xml, error=True)
         assert original.read_bytes() == previous + b"\n" and not backup.exists()
-        call("get_page", path=path, page=0)
-        call("set_page", path=path, page=0, content=xml.replace("输入", "更新"))
+        call("get_page", path=path, page="0")
+        call("set_page", path=path, page="0", content=xml.replace("输入", "更新"))
         assert backup.read_bytes() == previous + b"\n"
         assert all(f.stat().st_mode & 0o777 == 0o600 for f in (original, backup))
-        assert "更新" in call("get_page", path=path, page=0)
+        assert "更新" in call("get_page", path=path, page="0")
         call("list_pages", path=path + ".txt", error=True)
         result = call("create_drawio_file", path=path + ".drawio", content=layout, routing="libavoid")
         assert "NOTE:" not in result and "failed" not in result.lower(), result
@@ -193,7 +228,10 @@ with tempfile.TemporaryDirectory() as tmp, subprocess.Popen(
                                   stdout=subprocess.DEVNULL).returncode == 1:
                     break
                 time.sleep(0.02)
-            assert "更新" in call("get_page", path=path, page=0)
+            assert "更新" in call("get_page", path=path, page="0")
+            assert subprocess.run(["/usr/bin/pgrep", "-P", str(proc.pid), "-x", "drawio-js"],
+                                  stdout=subprocess.DEVNULL).returncode == 1
+            assert "rectangle" in call("search_shapes", query="rectangle").lower()
             assert child() != first and original.read_bytes() == before
             print("Worker reused and restarted without touching the document")
         for kind, content in [("xml", xml), ("mermaid", "flowchart LR\nA-->B"), ("csv", "name\nA\nB")]:
