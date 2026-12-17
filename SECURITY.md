@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-We only accept security reports against the latest release of draw.io Desktop.
+We only accept security reports against the latest release of draw.io Tauri.
 
 | Version  | Supported          |
 | -------- | ------------------ |
@@ -13,23 +13,19 @@ We do not backport fixes to older versions. Please keep your installation up to 
 
 ## Reporting a Vulnerability
 
-Please report security vulnerabilities privately through GitHub. Go to the
-[Security tab](https://github.com/jgraph/drawio-desktop/security) of this repository and
-click **Report a vulnerability**, or use this direct link:
+For the Tauri app or bundled MCP server, check the repository's
+[Security tab](https://github.com/Bouchee/drawio-tauri/security) for a private
+reporting option. If unavailable, open an issue asking the maintainer for a
+private contact channel. Keep vulnerability details, logs and diagrams private.
 
-https://github.com/jgraph/drawio-desktop/security/advisories/new
-
-Please do **not** open a public issue, pull request or discussion for a security
-vulnerability.
-
-Vulnerabilities in the diagram editor itself, which draw.io Desktop includes from
+Vulnerabilities in the diagram editor itself, which draw.io Tauri includes from
 [jgraph/drawio](https://github.com/jgraph/drawio), can also be reported
 [there](https://github.com/jgraph/drawio/security/advisories/new).
 
 To help us triage quickly, include where you can:
 
 - A description of the vulnerability and its potential impact.
-- The draw.io Desktop version (_Help > About_) and your operating system.
+- The draw.io Tauri version (_Help > About_) and your operating system.
 - Step-by-step instructions to reproduce it, ideally with a minimal proof of concept.
 - Any relevant logs, screenshots or sample diagram files.
 

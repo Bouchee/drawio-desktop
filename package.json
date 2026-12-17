@@ -5,12 +5,12 @@
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
-    "prepare:web": "node prepare.mjs",
+    "prepare:web": "node scripts/prepare.mjs",
     "start": "npm run prepare:web && cargo run --manifest-path src-tauri/Cargo.toml",
     "build": "tauri build --target aarch64-apple-darwin",
-    "postbuild": "uv run --script package-dmg.py",
+    "postbuild": "uv run --script scripts/package-dmg.py",
     "test": "npm run prepare:web && cargo test --manifest-path src-tauri/Cargo.toml && node --test src/test/drafts.mjs src/test/document-save.mjs",
-    "smoke": "node prepare.mjs --smoke && node src/test/smoke.mjs"
+    "smoke": "node scripts/prepare.mjs --smoke && node src/test/smoke.mjs"
   },
   "devDependencies": {
     "@cantoo/pdf-lib": "^2.11.1",
