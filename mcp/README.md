@@ -38,7 +38,7 @@ Each endpoint checks the peer UID and sibling executable path. Any client allowe
 to run the bundled MCP may read and change unsaved diagrams. Only enable it for trusted clients.
 No remote port or arbitrary script parameter is exposed.
 
-After building, run `python3 mcp/native/live_test.py "$app"` from the repository
+After building, run `bash scripts/live-test.sh "$app"` from the repository
 root to exercise unsaved changes in an isolated test editor.
 
 ## Configure a client
@@ -81,13 +81,13 @@ or file metadata changes, read it again and reconcile edits. The host checks
 the current disk snapshot again at commit. Page writes check both the XML
 envelope and expanded page XML before replacing a file or its backup.
 
-Run `python3 mcp/native/page_test.py "$app"` to test two independent clients.
+Run `cargo run --locked --manifest-path mcp/native/Cargo.toml --example check -- "$app" --pages` to test two independent clients.
 The DMG build runs these tests against a copy of the Rust host with no drawing worker.
 
 ## Development
 
 Run `npm run build` at the repository root to package the complete app.
-Test the installed bundle with `python3 mcp/native/smoke.py "/Applications/draw.io Tauri.app"`.
+Test the installed bundle with `cargo run --locked --manifest-path mcp/native/Cargo.toml --example check -- "/Applications/draw.io Tauri.app"`.
 The `--symlink` flag launches the host through a temporary symbolic link.
 The optional `--open` flag opens three temporary examples and checks their
 exported SVG geometry and text. Add `--restart` to stop the test worker and
@@ -112,5 +112,5 @@ Review changes to the local adapter and rerun the tests before rebuilding.
 New upstream worker files outside shared/ and vendor/ require explicit review.
 The standalone JS MCP server, its package manifests and the browser editor
 are excluded. The pinned shape index in
-`native/bundle.py` is updated separately. A direct subtree pull of the full upstream would import unrelated apps.
+`native/examples/bundle.rs` is updated separately. A direct subtree pull of the full upstream would import unrelated apps.
 The editor in drawio/ remains a separate submodule.

@@ -11,8 +11,9 @@ app's signature, version and resource hashes before copying the required fronten
 files and the HTML export module into the local build. The source release contains no extracted Fusion files.
 If the official app is elsewhere, set `DRAWIO_FUSION_APP` to its full `.app` path.
 
-The current branch also requires [uv](https://docs.astral.sh/uv/) for DMG packaging.
-It runs the pinned version of dmgbuild in an isolated environment.
+The build uses macOS disk image tools and SetFile from Xcode Command Line Tools.
+Keep the volume name and background path in sync with scripts/dmg-layout.bin.
+If the output already exists, use the new release/build.* directory printed by the build.
 
 ## Get the source
 
@@ -56,7 +57,7 @@ Use `npm start` to run a development build.
 To package an existing release build again, run `npm run postbuild`.
 
 ```sh
-cd release
+cd release  # For repeated builds, use the printed output directory.
 shasum -a 256 -c drawio-tauri-32.8.8-macos-arm64.dmg.sha256
 open drawio-tauri-32.8.8-macos-arm64.dmg
 cd ..

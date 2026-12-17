@@ -1,0 +1,5 @@
+<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+<mxCell id="a" vertex="1" parent="1" value="输入"><mxGeometry x="10" y="20" width="100" height="45" as="geometry"/></mxCell>
+<mxCell id="b" vertex="1" parent="1" value="输出"><mxGeometry x="10" y="20" width="100" height="45" as="geometry"/></mxCell>
+<mxCell id="e" edge="1" parent="1" source="a" target="b"><mxGeometry relative="1" as="geometry"/></mxCell>
+</root></mxGraphModel>

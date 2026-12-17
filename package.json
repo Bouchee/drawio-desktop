@@ -8,7 +8,7 @@
     "prepare:web": "node scripts/prepare.mjs",
     "start": "npm run prepare:web && cargo run --manifest-path src-tauri/Cargo.toml",
     "build": "tauri build --target aarch64-apple-darwin",
-    "postbuild": "uv run --script scripts/package-dmg.py",
+    "postbuild": "bash scripts/package-dmg.sh",
     "test": "npm run prepare:web && cargo test --manifest-path src-tauri/Cargo.toml && node --test src/test/drafts.mjs src/test/document-save.mjs",
     "smoke": "node scripts/prepare.mjs --smoke && node src/test/smoke.mjs"
   },
